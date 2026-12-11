@@ -12,6 +12,12 @@ Upstream's packaging is reused. The Docker build runs the repository's own
 `debian/` directory and `scripts/builddeb.sh`, the same way
 `scripts/build_in_docker.sh` does. The macOS build runs `macos_deploy.sh`.
 
+**Run the `packaging/...` scripts from the root of your `indigo_imager`
+checkout** (for example `cd ~/indigo_imager`), not from the apt repository
+clone (`~/ain-apt`) or the tap repository. The `packaging/...` and `dist/...`
+paths are relative to that root. The apt repository clone is only passed to
+the scripts as an argument.
+
 ## Why not a Launchpad PPA
 
 Launchpad builds signed *source* packages on its own servers. It builds only
@@ -81,6 +87,7 @@ changes are not packaged.
 ## Linux: publish a release (you run the last two steps)
 
 ```bash
+cd ~/indigo_imager                               # your indigo_imager checkout
 packaging/apt/build_debs.sh
 packaging/apt/update_repo.sh ~/ain-apt dist/debs/*.deb
 packaging/apt/test_install.sh ~/ain-apt          # optional: clean-container test, see below

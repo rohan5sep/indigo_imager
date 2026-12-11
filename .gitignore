@@ -80,3 +80,6 @@ build
 
 tests/build/
 !tests/Makefile
+
+# Packaging output (packaging/apt, packaging/homebrew)
+/dist/

@@ -1,0 +1,24 @@
+cask "ain-imager" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/@GITHUB_REPO@/releases/download/#{version}/AinImager-#{version}-@ARCH@.dmg"
+  name "Ain INDIGO Imager"
+  desc "Astrophotography imaging client for the INDIGO framework"
+  homepage "https://github.com/@GITHUB_REPO@"
+
+  depends_on arch: @CASK_ARCH@
+  depends_on macos: @MACOS@
+
+  app "ain_imager.app"
+  app "ain_viewer.app"
+  app "ain_platesolver.app"
+
+  caveats <<~EOS
+    These apps are ad-hoc signed and not notarized by Apple, so macOS blocks
+    the first launch. Open each app once, then allow it in
+    System Settings > Privacy & Security > "Open Anyway", or clear the
+    quarantine flag yourself:
+      xattr -dr com.apple.quarantine #{appdir}/ain_imager.app #{appdir}/ain_viewer.app #{appdir}/ain_platesolver.app
+  EOS
+end

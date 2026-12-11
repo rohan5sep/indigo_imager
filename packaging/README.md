@@ -218,6 +218,10 @@ Publishing (you run these):
 Users install with:
 
 ```bash
+brew trust --cask rohan5sep/ain/ain-imager
+```
+
+```bash
 brew tap rohan5sep/ain
 ```
 
@@ -225,10 +229,14 @@ brew tap rohan5sep/ain
 brew install --cask ain-imager
 ```
 
-If Homebrew reports that the tap is not trusted, trust this one cask:
+The `brew trust` step is required. Homebrew refuses to load a cask from a
+third-party tap until it is trusted ("Refusing to load cask ... from untrusted
+tap"). Trusting the one cask, rather than the whole tap with
+`brew trust --tap rohan5sep/ain`, keeps anything else later added to the tap
+untrusted. To remove it all again:
 
 ```bash
-brew trust --cask rohan5sep/ain/ain-imager
+brew uninstall --cask ain-imager && brew untrust --cask rohan5sep/ain/ain-imager && brew untap rohan5sep/ain
 ```
 
 Limits of the macOS build:

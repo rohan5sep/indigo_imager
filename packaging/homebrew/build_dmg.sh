@@ -4,8 +4,12 @@
 # cask for it.
 #
 # Usage: packaging/homebrew/build_dmg.sh [-r git-ref] [-v version] [-g github-owner/repo]
+#                                        [-R release-owner/repo]
 #
-# Defaults: ref sky-map-overlay, version 3.2-0+skymap1, repo rohan5sep/indigo_imager.
+# Defaults: ref sky-map-overlay, version 3.2-0+skymap1, homepage repo
+# rohan5sep/indigo_imager, release repo rohan5sep/ain-apt (the GitHub
+# repository whose release <version> carries the .dmg; the cask downloads it
+# from there).
 # Env: QT_PREFIX (default: brew --prefix qt@5), INDIGO_DIR (default: the
 # target of the ./indigo symlink; INDIGO must be built there).
 #
@@ -19,13 +23,15 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REF="sky-map-overlay"
 VERSION="3.2-0+skymap1"
 GITHUB_REPO="rohan5sep/indigo_imager"
+RELEASE_REPO="rohan5sep/ain-apt"
 
-while getopts "r:v:g:h" opt; do
+while getopts "r:v:g:R:h" opt; do
 	case "$opt" in
 		r) REF="$OPTARG" ;;
 		v) VERSION="$OPTARG" ;;
 		g) GITHUB_REPO="$OPTARG" ;;
-		*) sed -n '2,15p' "$0"; exit 1 ;;
+		R) RELEASE_REPO="$OPTARG" ;;
+		*) sed -n '2,19p' "$0"; exit 1 ;;
 	esac
 done
 
@@ -103,6 +109,7 @@ esac
 sed -e "s|@VERSION@|$FILE_VERSION|g" \
 	-e "s|@SHA256@|$SHA256|g" \
 	-e "s|@GITHUB_REPO@|$GITHUB_REPO|g" \
+	-e "s|@RELEASE_REPO@|$RELEASE_REPO|g" \
 	-e "s|@ARCH@|$ARCH|g" \
 	-e "s|@CASK_ARCH@|$CASK_ARCH|g" \
 	-e "s|@MACOS@|$MACOS|g" \

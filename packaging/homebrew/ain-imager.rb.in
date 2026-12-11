@@ -2,7 +2,7 @@ cask "ain-imager" do
   version "@VERSION@"
   sha256 "@SHA256@"
 
-  url "https://github.com/@GITHUB_REPO@/releases/download/#{version}/AinImager-#{version}-@ARCH@.dmg"
+  url "https://github.com/@RELEASE_REPO@/releases/download/#{version}/AinImager-#{version}-@ARCH@.dmg"
   name "Ain INDIGO Imager"
   desc "Astrophotography imaging client for the INDIGO framework"
   homepage "https://github.com/@GITHUB_REPO@"

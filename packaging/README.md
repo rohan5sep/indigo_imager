@@ -196,16 +196,24 @@ version becomes `-` in file and tag names.
 
 Publishing (you run these):
 
-1. Create a release with tag `3.2-0-skymap1` on `rohan5sep/indigo_imager`,
-   pointing at the packaged commit, and attach the `.dmg`. Use the GitHub web
-   UI, or with the `gh` CLI:
+1. Create a release with tag `3.2-0-skymap1` on `rohan5sep/ain-apt` (the
+   apt repository, which also hosts the macOS downloads) and attach the
+   `.dmg` under exactly that file name. The cask downloads
+   `https://github.com/rohan5sep/ain-apt/releases/download/<tag>/<file>`, so
+   publish the release; a draft's file cannot be downloaded. Use the GitHub
+   web UI, or with the `gh` CLI:
 
    ```bash
-   gh release create 3.2-0-skymap1 dist/macos/AinImager-3.2-0-skymap1-arm64.dmg --repo rohan5sep/indigo_imager --target sky-map-overlay --title "Ain Imager 3.2-0+skymap1"
+   gh release create 3.2-0-skymap1 dist/macos/AinImager-3.2-0-skymap1-arm64.dmg --repo rohan5sep/ain-apt --title "Ain Imager 3.2-0+skymap1"
    ```
 
+   Release files do not count toward the GitHub Pages size limit.
+   `build_dmg.sh -R owner/repo` renders the cask for a different release
+   repository.
+
 2. Create a public repository `rohan5sep/homebrew-ain`, add
-   `dist/macos/ain-imager.rb` as `Casks/ain-imager.rb`, and push it.
+   `dist/macos/ain-imager.rb` as `Casks/ain-imager.rb`, and push it. For
+   later versions, copy the newly rendered cask over it and push again.
 
 Users install with:
 

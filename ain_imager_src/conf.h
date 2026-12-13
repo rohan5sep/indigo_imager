@@ -153,7 +153,8 @@ typedef struct {
 	guider_rmse_display_data guider_rmse_display;
 	char solver_agent_type; /* ain_solver_agent */
 	unsigned char sky_map_hidden_layers; /* SkyMapView::Layer bits, 0 shows all */
-	char unused[89];
+	signed char sky_map_rotator_sign;    /* 1 if the frame angle turns with the rotator, -1 if against it, 0 if not known yet */
+	char unused[88];
 } conf_t;
 
 extern conf_t conf;

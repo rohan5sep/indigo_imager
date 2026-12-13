@@ -46,6 +46,7 @@ SOURCES += \
 	$$PWD/blobpreview.cpp \
 	$$PWD/sequence_tab.cpp \
 	$$PWD/syncutils.cpp \
+	$$PWD/fits_wcs.cpp \
 	$$PWD/qconfigdialog.cpp \
 	$$PWD/sequencer/SelectObject.cpp \
 	$$PWD/sequencer/IndigoSequence.cpp \
@@ -111,6 +112,7 @@ HEADERS += \
 	$$PWD/widget_state.h \
 	$$PWD/blobpreview.h \
 	$$PWD/syncutils.h \
+	$$PWD/fits_wcs.h \
 	$$PWD/qconfigdialog.h \
 	$$PWD/sequencer/SelectObject.h \
 	$$PWD/sequencer/IndigoSequence.h \

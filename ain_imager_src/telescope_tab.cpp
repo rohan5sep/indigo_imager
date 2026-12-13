@@ -25,8 +25,35 @@
 #include <QUrl>
 #include <qaddcustomobject.h>
 #include <indigo/indigo_client.h>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScrollArea>
+#include <cmath>
+#include "fits_wcs.h"
 
 void write_conf();
+
+// Gives the wheel to the scroll area around a widget unless the widget has
+// the focus, so scrolling the options does not change a value under the pointer
+class SkyMapWheelFilter : public QObject {
+public:
+	using QObject::QObject;
+
+protected:
+	bool eventFilter(QObject *object, QEvent *event) override {
+		if (event->type() == QEvent::Wheel) {
+			QWidget *widget = qobject_cast<QWidget *>(object);
+			if (widget != nullptr && !widget->hasFocus()) {
+				event->ignore();
+				return true;
+			}
+		}
+		return QObject::eventFilter(object, event);
+	}
+};
 
 void ImagerWindow::create_telescope_tab(QFrame *telescope_frame) {
 	QGridLayout *telescope_frame_layout = new QGridLayout();
@@ -349,15 +376,20 @@ void ImagerWindow::create_telescope_tab(QFrame *telescope_frame) {
 	connect(m_object_list, &QListWidget::itemClicked, this, &ImagerWindow::on_object_clicked);
 
 	// SKY MAP TAB - the map itself is an overlay of the image viewer, shown
-	// while this tab is selected, the tab has its options
+	// while this tab is selected, the tab has its options. They scroll, as
+	// they are taller than the tab in a small window.
 	QFrame *sky_map_frame = new QFrame();
-	telescope_tabbar->addTab(sky_map_frame, "Sky map");
-	m_sky_map_tab = sky_map_frame;
+	QScrollArea *sky_map_scroll = new QScrollArea();
+	sky_map_scroll->setWidgetResizable(true);
+	sky_map_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	sky_map_scroll->setFrameShape(QFrame::StyledPanel);
+	telescope_tabbar->addTab(sky_map_scroll, "Sky map");
+	m_sky_map_tab = sky_map_scroll;
 
 	QGridLayout *sky_map_frame_layout = new QGridLayout();
 	sky_map_frame_layout->setAlignment(Qt::AlignTop);
 	sky_map_frame->setLayout(sky_map_frame_layout);
-	sky_map_frame->setFrameShape(QFrame::StyledPanel);
+	sky_map_frame->setFrameShape(QFrame::NoFrame);
 	sky_map_frame->setContentsMargins(0, 0, 0, 0);
 
 	int sky_map_row = 0;
@@ -404,6 +436,7 @@ void ImagerWindow::create_telescope_tab(QFrame *telescope_frame) {
 	m_sky_map_ground_cbox = add_sky_map_layer("Ground", SkyMapView::LayerGround, sky_map_row, 1);
 	sky_map_row++;
 	m_sky_map_frame_cbox = add_sky_map_layer("Camera frame", SkyMapView::LayerCameraFrame, sky_map_row, 0);
+	m_sky_map_reference_cbox = add_sky_map_layer("Reference frame", SkyMapView::LayerReferenceFrame, sky_map_row, 1);
 
 	// Framing - the camera frame at the telescope and at the selected object
 	sky_map_row++;
@@ -422,7 +455,7 @@ void ImagerWindow::create_telescope_tab(QFrame *telescope_frame) {
 
 	sky_map_row++;
 	label = new QLabel("Frame angle (° E of N):");
-	label->setToolTip("The rotation of the camera - the position angle of the top of the image. Each plate solve sets it.");
+	label->setToolTip("The rotation of the camera as the plate solver reports it. Each plate solve sets it, the tick on the frame marks the top of the image.");
 	sky_map_frame_layout->addWidget(label, sky_map_row, 0);
 	m_sky_map_frame_angle = new QDoubleSpinBox();
 	m_sky_map_frame_angle->setRange(0, 360);
@@ -431,8 +464,66 @@ void ImagerWindow::create_telescope_tab(QFrame *telescope_frame) {
 	m_sky_map_frame_angle->setSingleStep(1);
 	m_sky_map_frame_angle->setKeyboardTracking(false);
 	m_sky_map_frame_angle->setToolTip(label->toolTip());
+	m_sky_map_frame_angle->setFocusPolicy(Qt::StrongFocus);
+	m_sky_map_frame_angle->installEventFilter(new SkyMapWheelFilter(m_sky_map_frame_angle));
 	sky_map_frame_layout->addWidget(m_sky_map_frame_angle, sky_map_row, 1);
 	connect(m_sky_map_frame_angle, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &ImagerWindow::on_sky_map_frame_angle_changed);
+
+	// Reference frame - an image taken before, to frame the camera the same way
+	sky_map_row++;
+	spacer = new QSpacerItem(1, 10, QSizePolicy::Expanding, QSizePolicy::Maximum);
+	sky_map_frame_layout->addItem(spacer, sky_map_row, 0, 1, 2);
+
+	sky_map_row++;
+	label = new QLabel("Reference frame:");
+	label->setStyleSheet(QString("QLabel { font-weight: bold; }"));
+	sky_map_frame_layout->addWidget(label, sky_map_row, 0, 1, 2);
+
+	sky_map_row++;
+	m_sky_map_reference_label = new QLabel("");
+	m_sky_map_reference_label->setWordWrap(true);
+	sky_map_frame_layout->addWidget(m_sky_map_reference_label, sky_map_row, 0, 1, 2);
+
+	sky_map_row++;
+	m_sky_map_reference_load_button = new QPushButton("Load image...");
+	m_sky_map_reference_load_button->setStyleSheet("min-width: 30px");
+	m_sky_map_reference_load_button->setToolTip("Load an image taken before - a FITS file solved before is read at once, any other image is plate solved");
+	sky_map_frame_layout->addWidget(m_sky_map_reference_load_button, sky_map_row, 0);
+	connect(m_sky_map_reference_load_button, &QPushButton::clicked, this, &ImagerWindow::on_sky_map_reference_load);
+	m_sky_map_reference_clear_button = new QPushButton("Clear");
+	m_sky_map_reference_clear_button->setStyleSheet("min-width: 30px");
+	m_sky_map_reference_clear_button->setToolTip("Forget the reference frame");
+	sky_map_frame_layout->addWidget(m_sky_map_reference_clear_button, sky_map_row, 1);
+	connect(m_sky_map_reference_clear_button, &QPushButton::clicked, this, &ImagerWindow::on_sky_map_reference_clear);
+
+	sky_map_row++;
+	m_sky_map_reference_goto_button = new QPushButton("Go to");
+	m_sky_map_reference_goto_button->setStyleSheet("min-width: 30px");
+	m_sky_map_reference_goto_button->setIcon(QIcon(":resource/play.png"));
+	m_sky_map_reference_goto_button->setToolTip("Precise Goto to the center of the reference frame, with the image source of the Solver tab");
+	sky_map_frame_layout->addWidget(m_sky_map_reference_goto_button, sky_map_row, 0);
+	connect(m_sky_map_reference_goto_button, &QPushButton::clicked, this, &ImagerWindow::on_sky_map_reference_goto);
+	m_sky_map_reference_check_button = new QPushButton("Check");
+	m_sky_map_reference_check_button->setStyleSheet("min-width: 30px");
+	m_sky_map_reference_check_button->setIcon(QIcon(":resource/play.png"));
+	m_sky_map_reference_check_button->setToolTip("Take a frame with the image source of the Solver tab and plate solve it to compare it with the reference, the telescope does not move");
+	sky_map_frame_layout->addWidget(m_sky_map_reference_check_button, sky_map_row, 1);
+	connect(m_sky_map_reference_check_button, &QPushButton::clicked, this, &ImagerWindow::on_sky_map_reference_check);
+
+	sky_map_row++;
+	m_sky_map_reference_match_label = new QLabel("");
+	m_sky_map_reference_match_label->setWordWrap(true);
+	m_sky_map_reference_match_label->setTextFormat(Qt::RichText);
+	sky_map_frame_layout->addWidget(m_sky_map_reference_match_label, sky_map_row, 0, 1, 2);
+
+	sky_map_row++;
+	m_sky_map_reference_rotate_button = new QPushButton("Rotate to match");
+	m_sky_map_reference_rotate_button->setStyleSheet("min-width: 30px");
+	m_sky_map_reference_rotate_button->setToolTip("Turn the rotator by the angle the last solve is off the reference");
+	sky_map_frame_layout->addWidget(m_sky_map_reference_rotate_button, sky_map_row, 0, 1, 2);
+	connect(m_sky_map_reference_rotate_button, &QPushButton::clicked, this, &ImagerWindow::on_sky_map_reference_rotate);
+
+	sky_map_scroll->setWidget(sky_map_frame);
 
 	QFrame *solve_frame = new QFrame();
 	telescope_tabbar->addTab(solve_frame, "Solver");
@@ -2023,6 +2114,9 @@ void ImagerWindow::on_sky_map_layers_changed() {
 	if (!m_sky_map_frame_cbox->isChecked()) {
 		hidden |= SkyMapView::LayerCameraFrame;
 	}
+	if (!m_sky_map_reference_cbox->isChecked()) {
+		hidden |= SkyMapView::LayerReferenceFrame;
+	}
 	conf.sky_map_hidden_layers = (unsigned char)hidden;
 	m_sky_map_view->setHiddenLayers(hidden);
 	write_conf();
@@ -2091,4 +2185,525 @@ void ImagerWindow::on_sky_map_frame_angle_changed(double angle) {
 	if (m_sky_map_view) {
 		m_sky_map_view->setCameraFrameAngle(angle);
 	}
+}
+
+// ----------------------------------------------------------------------
+// Sky map reference frame - an image taken before, to frame the camera the
+// same way again. Its center, size and angle come from the plate solution in
+// its FITS header, or from a plate solve of it, and each plate solve of an
+// imager camera frame is compared with it.
+// ----------------------------------------------------------------------
+
+#define SKY_MAP_REFERENCE_FILENAME "indigo_imager.reference"
+#define SKY_MAP_CENTER_TOLERANCE 0.01  /* of the smaller side of the frame */
+#define SKY_MAP_ANGLE_TOLERANCE 0.5    /* degrees */
+#define SKY_MAP_SIZE_TOLERANCE 0.05    /* a part of the size */
+
+/* an angle to -180..180 */
+static double sky_map_wrap180(double angle) {
+	angle = std::fmod(angle, 360.0);
+	if (angle > 180) {
+		angle -= 360;
+	} else if (angle <= -180) {
+		angle += 360;
+	}
+	return angle;
+}
+
+/* an angle to -90..90 - a frame turned by 180° covers the same sky */
+static double sky_map_wrap90(double angle) {
+	angle = std::fmod(angle, 180.0);
+	if (angle > 90) {
+		angle -= 180;
+	} else if (angle <= -90) {
+		angle += 180;
+	}
+	return angle;
+}
+
+static double sky_map_wrap360(double angle) {
+	angle = std::fmod(angle, 360.0);
+	return angle < 0 ? angle + 360 : angle;
+}
+
+/* a size in degrees - arcminutes below 2 degrees */
+static QString sky_map_size(double degrees) {
+	if (degrees >= 2) {
+		return QString("%1°").arg(degrees, 0, 'f', 1);
+	}
+	return QString("%1′").arg(degrees * 60, 0, 'f', 1);
+}
+
+/* a small distance in arcminutes - degrees from 1 degree */
+static QString sky_map_distance(double arcminutes) {
+	if (arcminutes >= 60) {
+		return QString("%1°").arg(arcminutes / 60, 0, 'f', 2);
+	}
+	return QString("%1′").arg(arcminutes, 0, 'f', 1);
+}
+
+static QString sky_map_led(const char *color) {
+	return QString("<img src=\":resource/led-%1.png\"> ").arg(color);
+}
+
+void ImagerWindow::set_sky_map_reference(const QString &name, const QString &origin, double ra, double dec, double width, double height, double angle, int parity) {
+	m_sky_map_reference = SkyMapFrame();
+	m_sky_map_reference.valid = true;
+	m_sky_map_reference.ra = ra;
+	m_sky_map_reference.dec = dec;
+	m_sky_map_reference.width = width;
+	m_sky_map_reference.height = height;
+	m_sky_map_reference.angle = sky_map_wrap360(angle);
+	m_sky_map_reference.parity = parity;
+	m_sky_map_reference_name = name;
+	m_sky_map_reference_origin = origin;
+	m_sky_map_rotator_note.clear();
+	save_sky_map_reference();
+	update_sky_map_reference();
+}
+
+void ImagerWindow::save_sky_map_reference() const {
+	const QString path = QString("%1/%2").arg(config_path, SKY_MAP_REFERENCE_FILENAME);
+	if (!m_sky_map_reference.valid) {
+		QFile::remove(path);
+		return;
+	}
+	QJsonObject object;
+	object["name"] = m_sky_map_reference_name;
+	object["origin"] = m_sky_map_reference_origin;
+	object["ra"] = m_sky_map_reference.ra;
+	object["dec"] = m_sky_map_reference.dec;
+	object["width"] = m_sky_map_reference.width;
+	object["height"] = m_sky_map_reference.height;
+	object["angle"] = m_sky_map_reference.angle;
+	object["parity"] = m_sky_map_reference.parity;
+	QFile file(path);
+	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		file.write(QJsonDocument(object).toJson());
+	}
+}
+
+void ImagerWindow::load_sky_map_reference() {
+	QFile file(QString("%1/%2").arg(config_path, SKY_MAP_REFERENCE_FILENAME));
+	if (file.open(QIODevice::ReadOnly)) {
+		const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+		const double width = object["width"].toDouble(), height = object["height"].toDouble();
+		if (width > 0 && height > 0) {
+			m_sky_map_reference = SkyMapFrame();
+			m_sky_map_reference.valid = true;
+			m_sky_map_reference.ra = object["ra"].toDouble();
+			m_sky_map_reference.dec = object["dec"].toDouble();
+			m_sky_map_reference.width = width;
+			m_sky_map_reference.height = height;
+			m_sky_map_reference.angle = object["angle"].toDouble();
+			m_sky_map_reference.parity = object["parity"].toInt();
+			m_sky_map_reference_name = object["name"].toString();
+			m_sky_map_reference_origin = object["origin"].toString();
+		}
+	}
+	update_sky_map_reference();
+}
+
+/* The map, the description of the reference and how the last solve of a
+   camera frame compares with it. */
+void ImagerWindow::update_sky_map_reference() {
+	if (!m_sky_map_view || !m_sky_map_reference_label) {
+		return;
+	}
+	const SkyMapFrame &reference = m_sky_map_reference;
+	const bool pending = !m_sky_map_reference_pending.isEmpty();
+	if (reference.valid) {
+		m_sky_map_view->setReferenceFrame(m_sky_map_reference_name, reference.ra, reference.dec, reference.width, reference.height, reference.angle);
+		m_sky_map_reference_label->setText(
+			QString("%1: α %2, δ %3, %4 × %5, angle %6°, from %7.")
+			.arg(m_sky_map_reference_name)
+			.arg(indigo_dtos(reference.ra, "%dh %02d' %04.1f\""))
+			.arg(indigo_dtos(reference.dec, "%+d° %02d' %04.1f\""))
+			.arg(sky_map_size(reference.width), sky_map_size(reference.height))
+			.arg(reference.angle, 0, 'f', 1)
+			.arg(m_sky_map_reference_origin)
+		);
+	} else {
+		m_sky_map_view->clearReferenceFrame();
+		m_sky_map_reference_label->setText("Load an image taken before to frame the camera the same way. Its frame is drawn on the map, and each plate solve of the imager camera tells how far off the camera is.");
+	}
+	if (pending) {
+		m_sky_map_reference_label->setText(QString("Plate solving %1...").arg(QFileInfo(m_sky_map_reference_pending).fileName()));
+	}
+	m_sky_map_reference_load_button->setEnabled(!pending);
+	m_sky_map_reference_clear_button->setEnabled(reference.valid && !pending);
+	m_sky_map_reference_goto_button->setEnabled(reference.valid && !pending);
+	m_sky_map_reference_check_button->setEnabled(reference.valid && !pending);
+
+	QStringList lines;
+	bool can_rotate = false;
+	const SkyMapFrame &solve = m_sky_map_last_solve;
+	if (reference.valid && !pending && solve.valid) {
+		/* the center - how far the frame is from the reference, and which way */
+		const double d2r = M_PI / 180;
+		const double ra1 = reference.ra * 15 * d2r, dec1 = reference.dec * d2r;
+		const double ra2 = solve.ra * 15 * d2r, dec2 = solve.dec * d2r;
+		const double haversine =
+			std::pow(std::sin((dec2 - dec1) / 2), 2) +
+			std::cos(dec1) * std::cos(dec2) * std::pow(std::sin((ra2 - ra1) / 2), 2);
+		const double offset = 2 * std::asin(std::min(1.0, std::sqrt(haversine))) / d2r * 60;  /* arcminutes */
+		const double north = (solve.dec - reference.dec) * 60;
+		const double east = sky_map_wrap180((solve.ra - reference.ra) * 15) * std::cos(dec1) * 60;
+		const double tolerance = std::max(0.3, std::min(solve.width, solve.height) * 60 * SKY_MAP_CENTER_TOLERANCE);
+		if (offset <= tolerance) {
+			lines.append(sky_map_led("green") + QString("The center is on the reference, %1 off.").arg(sky_map_distance(offset)));
+		} else {
+			QStringList directions;
+			if (std::abs(north) >= 0.05) {
+				directions.append(QString("%1 %2").arg(sky_map_distance(std::abs(north)), north > 0 ? "north" : "south"));
+			}
+			if (std::abs(east) >= 0.05) {
+				directions.append(QString("%1 %2").arg(sky_map_distance(std::abs(east)), east > 0 ? "east" : "west"));
+			}
+			lines.append(sky_map_led("orange") + QString("The center is %1 off the reference, %2 of it - Go to centers it.").arg(sky_map_distance(offset), directions.join(" and ")));
+		}
+
+		/* the angle - the frames cover the same sky turned by 180° too, the
+		   image is then upside down, as after a meridian flip */
+		const bool mirrored = reference.parity != 0 && solve.parity != 0 && reference.parity != solve.parity;
+		const double turn = sky_map_wrap90(reference.angle - solve.angle);
+		const bool upside_down = std::abs(sky_map_wrap180(reference.angle - solve.angle)) > 90;
+		const QString upside_down_note = upside_down ? QString(" The image is upside down to the reference, as after a meridian flip - the frame is the same.") : QString();
+		if (mirrored) {
+			lines.append(sky_map_led("red") + QString(
+				"The reference image is a mirror image of the camera frames - a diagonal or a mirror was added or taken out, "
+				"or the image was flipped when it was saved. No turn of the camera matches it."
+			));
+		} else if (std::abs(turn) <= SKY_MAP_ANGLE_TOLERANCE) {
+			lines.append(sky_map_led("green") + QString("The angle matches, %1° to the reference %2°.%3").arg(solve.angle, 0, 'f', 1).arg(reference.angle, 0, 'f', 1).arg(upside_down_note));
+		} else {
+			QString text = QString("The angle is %1°, the reference %2° - turn the camera %3° so the angle goes to %4°.")
+				.arg(solve.angle, 0, 'f', 1)
+				.arg(reference.angle, 0, 'f', 1)
+				.arg(std::abs(turn), 0, 'f', 1)
+				.arg(sky_map_wrap360(solve.angle + turn), 0, 'f', 1);
+			if (upside_down) {
+				text += " The image is then upside down to the reference, as after a meridian flip - the frame is the same.";
+			}
+			/* turned by hand the wrong way since the solve before */
+			const SkyMapFrame &before = m_sky_map_previous_solve;
+			const bool rotator_moved = before.has_rotator && solve.has_rotator && std::abs(sky_map_wrap180(solve.rotator_position - before.rotator_position)) > 0.1;
+			if (before.valid && !rotator_moved) {
+				const double turned = sky_map_wrap90(solve.angle - before.angle);
+				const double turn_before = sky_map_wrap90(reference.angle - before.angle);
+				if (std::abs(turned) >= 1 && std::abs(turn) > std::abs(turn_before) + SKY_MAP_ANGLE_TOLERANCE) {
+					text += " The last turn went the wrong way - turn the camera the other way.";
+				}
+			}
+			lines.append(sky_map_led("orange") + text);
+
+			/* the rotator turns by it - the way it turns the frame is learned
+			   from the solves before and after a move, see on_sky_map_camera_solved() */
+			if (solve.has_rotator) {
+				char agent[INDIGO_NAME_SIZE];
+				get_selected_mount_agent(agent);
+				indigo_property *property = properties.get(agent, ROTATOR_POSITION_PROPERTY_NAME);
+				double minimum = 0, maximum = 360;
+				if (property) {
+					for (int i = 0; i < property->count; i++) {
+						if (client_match_item(&property->items[i], ROTATOR_POSITION_ITEM_NAME)) {
+							minimum = property->items[i].number.min;
+							maximum = property->items[i].number.max;
+						}
+					}
+					const double sign = conf.sky_map_rotator_sign < 0 ? -1 : 1;
+					const double turns[2] = { turn, turn > 0 ? turn - 180 : turn + 180 };
+					for (double candidate : turns) {
+						/* 0 - 360 as rotators report it, shifted only if the range needs it */
+						double target = sky_map_wrap360(solve.rotator_position + sign * candidate);
+						while (target > maximum && target - 360 >= minimum) {
+							target -= 360;
+						}
+						while (target < minimum && target + 360 <= maximum) {
+							target += 360;
+						}
+						if (target >= minimum && target <= maximum) {
+							m_sky_map_rotator_target = target;
+							can_rotate = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		/* the size - another camera or focal length */
+		if (std::abs(solve.width / reference.width - 1) > SKY_MAP_SIZE_TOLERANCE || std::abs(solve.height / reference.height - 1) > SKY_MAP_SIZE_TOLERANCE) {
+			lines.append(sky_map_led("orange") + QString("The reference frame is %1 × %2, the camera frame %3 × %4 - another camera or focal length.")
+				.arg(sky_map_size(reference.width), sky_map_size(reference.height), sky_map_size(solve.width), sky_map_size(solve.height)));
+		}
+	} else if (reference.valid && !pending) {
+		lines.append("Go to the reference, or Check the frame the telescope points at now - each plate solve of the imager camera is compared with the reference.");
+	}
+	if (reference.valid && !m_sky_map_rotator_note.isEmpty()) {
+		lines.append(m_sky_map_rotator_note);
+	}
+	m_sky_map_reference_match_label->setText(lines.join("<br>"));
+	m_sky_map_reference_match_label->setVisible(!lines.isEmpty());
+	m_sky_map_reference_rotate_button->setEnabled(can_rotate);
+	if (can_rotate) {
+		m_sky_map_reference_rotate_button->setText(QString("Rotate to match - rotator to %1°").arg(m_sky_map_rotator_target, 0, 'f', 1));
+	} else {
+		m_sky_map_reference_rotate_button->setText("Rotate to match");
+	}
+}
+
+void ImagerWindow::on_sky_map_reference_load() {
+	char path[PATH_LEN];
+	strncpy(path, m_image_path, PATH_LEN - 1);
+	path[PATH_LEN - 1] = '\0';
+	const QString location = m_image_path[0] == '\0' ? QDir::toNativeSeparators(QDir::homePath()) : QFileInfo(QString(path)).absolutePath();
+	const QString file_name = QFileDialog::getOpenFileName(
+		this,
+		tr("Load Reference Image"),
+		location,
+		QString("Images (*.fit *.FIT *.fits *.FITS *.fts *.FTS *.raw *.RAW *.jpg *.JPG *.jpeg *.JPEG);;FITS (*.fit *.FIT *.fits *.FITS *.fts *.FTS);;All Files (*)")
+	);
+	if (file_name.isEmpty()) {
+		return;
+	}
+	strncpy(m_image_path, file_name.toUtf8().constData(), PATH_LEN - 1);
+	m_image_path[PATH_LEN - 1] = '\0';
+	const QString name = QFileInfo(file_name).fileName();
+
+	/* a FITS file solved before - its header has the frame */
+	QString header_note;
+	if (fits_wcs_is_fits_name(file_name.toUtf8().constData())) {
+		fits_wcs_frame frame;
+		std::string error;
+		if (fits_wcs_read_frame(file_name.toUtf8().constData(), &frame, &error)) {
+			double ra = frame.ra, dec = frame.dec;
+			if (frame.equinox != 2000) {
+				fits_wcs_precess(frame.equinox, 2000, &ra, &dec);
+			}
+			set_sky_map_reference(name, "the plate solution in its FITS header", ra, dec, frame.width, frame.height, frame.angle, frame.parity);
+			m_sky_map_view->zoomToReferenceFrame();
+			window_log(QString("Reference frame loaded from the plate solution of %1").arg(name).toUtf8().constData());
+			return;
+		}
+		header_note = QString::fromStdString(error);
+	}
+
+	/* any other image is plate solved */
+	char solver_agent[INDIGO_NAME_SIZE];
+	get_selected_solver_agent(solver_agent);
+	if (properties.get(solver_agent, AGENT_PLATESOLVER_IMAGE_PROPERTY_NAME) == nullptr) {
+		const QString message = QString("%1 has no plate solution%2, and there is no plate solver agent to solve it. Select a solver on the Solver tab.")
+			.arg(name, header_note.isEmpty() ? QString() : QString(" (%1)").arg(header_note.chopped(header_note.endsWith('.') ? 1 : 0)));
+		show_message("Reference image", message.toUtf8().constData());
+		return;
+	}
+	indigo_property *wcs = properties.get(solver_agent, AGENT_PLATESOLVER_WCS_PROPERTY_NAME);
+	if (wcs && wcs->state == INDIGO_BUSY_STATE) {
+		show_message("Reference image", "The plate solver is busy, try again when it is done.");
+		return;
+	}
+	int image_size = 0;
+	unsigned char *image_data = nullptr;
+	if (!open_image(file_name, &image_size, &image_data)) {
+		indigo_safe_free(image_data);
+		return;
+	}
+	m_sky_map_reference_pending = file_name;
+	m_last_solver_source = "Sky map reference";
+	m_sky_map_solve_source = SKY_MAP_SOLVE_REFERENCE;
+	update_sky_map_reference();
+	window_log(QString("Plate solving reference image %1").arg(name).toUtf8().constData());
+
+	const QByteArray agent(solver_agent);
+	QtConcurrent::run([=]() {
+		bool uploaded = false;
+		m_property_mutex.lock();
+		indigo_property *property = properties.get((char *)agent.constData(), AGENT_PLATESOLVER_IMAGE_PROPERTY_NAME);
+		indigo_item *item = property ? indigo_get_item(property, AGENT_PLATESOLVER_IMAGE_ITEM_NAME) : nullptr;
+		if (item) {
+			uploaded = indigo_change_blob_property_1(
+				nullptr,
+				agent.constData(),
+				AGENT_PLATESOLVER_IMAGE_PROPERTY_NAME,
+				AGENT_PLATESOLVER_IMAGE_ITEM_NAME,
+				image_data,
+				image_size,
+				"",
+				item->blob.url
+			) == INDIGO_OK;
+		}
+		m_property_mutex.unlock();
+		free(image_data);
+		if (!uploaded && m_sky_map_solve_source.exchange(SKY_MAP_SOLVE_UNKNOWN) == SKY_MAP_SOLVE_REFERENCE) {
+			emit sky_map_reference_solved(false, 0, 0, 0, 0, 0, 0);
+		}
+	});
+}
+
+void ImagerWindow::on_sky_map_reference_solved(bool solved, double ra, double dec, double width, double height, double angle, int parity) {
+	const QString file_name = m_sky_map_reference_pending;
+	m_sky_map_reference_pending.clear();
+	if (file_name.isEmpty()) {
+		update_sky_map_reference();
+		return;
+	}
+	const QString name = QFileInfo(file_name).fileName();
+	if (solved && width > 0 && height > 0) {
+		set_sky_map_reference(name, "a plate solve", ra, dec, width, height, angle, parity);
+		m_sky_map_view->zoomToReferenceFrame();
+		window_log(QString("Reference frame %1 plate solved").arg(name).toUtf8().constData());
+		return;
+	}
+	update_sky_map_reference();
+	window_log(QString("Reference image %1 could not be plate solved").arg(name).toUtf8().constData(), INDIGO_ALERT_STATE);
+	show_message(
+		"Reference image",
+		QString("%1 could not be plate solved. Check the hints on the Solver tab - with no position hint the solver searches the whole sky - or load a FITS file solved before.").arg(name).toUtf8().constData()
+	);
+}
+
+void ImagerWindow::on_sky_map_reference_clear() {
+	m_sky_map_reference = SkyMapFrame();
+	m_sky_map_reference_name.clear();
+	m_sky_map_reference_origin.clear();
+	m_sky_map_rotator_note.clear();
+	save_sky_map_reference();
+	update_sky_map_reference();
+}
+
+/* A precise goto when there is an image source to solve with - the solver
+   takes the target in the epoch of its hints - a goto otherwise. */
+void ImagerWindow::on_sky_map_reference_goto() {
+	if (!m_sky_map_reference.valid) {
+		return;
+	}
+	double ra = m_sky_map_reference.ra, dec = m_sky_map_reference.dec;
+	char solver_agent[INDIGO_NAME_SIZE];
+	get_selected_solver_agent(solver_agent);
+	const QString source = m_solver_source_select2->currentText();
+	const bool precise =
+		properties.get(solver_agent, AGENT_PLATESOLVER_GOTO_SETTINGS_PROPERTY_NAME) != nullptr &&
+		!source.isEmpty() && source != "None";
+	double epoch = 2000;
+	indigo_property *property = precise ? properties.get(solver_agent, AGENT_PLATESOLVER_HINTS_PROPERTY_NAME) : nullptr;
+	if (property == nullptr && !precise) {
+		char mount_agent[INDIGO_NAME_SIZE];
+		get_selected_mount_agent(mount_agent);
+		property = properties.get(mount_agent, MOUNT_EPOCH_PROPERTY_NAME);
+	}
+	if (property) {
+		for (int i = 0; i < property->count; i++) {
+			if (client_match_item(&property->items[i], precise ? AGENT_PLATESOLVER_HINTS_EPOCH_ITEM_NAME : MOUNT_EPOCH_ITEM_NAME)) {
+				epoch = property->items[i].number.value;
+			}
+		}
+	}
+	if (epoch != 2000) {
+		fits_wcs_precess(2000, epoch, &ra, &dec);
+	}
+	set_text(m_mount_ra_input, indigo_dtos(ra, "%d:%02d:%05.2f"));
+	set_text(m_mount_dec_input, indigo_dtos(dec, "%d:%02d:%04.1f"));
+	char message[INDIGO_VALUE_SIZE];
+	snprintf(
+		message, sizeof(message), "%s to the reference frame %s (α = %s, δ = %s)",
+		precise ? "Precise goto" : "Slewing",
+		m_sky_map_reference_name.toUtf8().constData(),
+		indigo_dtos(ra, "%dh %02d' %04.1f\""),
+		indigo_dtos(dec, "%+d° %02d' %04.1f\"")
+	);
+	window_log(message);
+	if (precise) {
+		trigger_precise_goto();
+	} else {
+		on_mount_goto(0);
+	}
+}
+
+void ImagerWindow::on_sky_map_reference_check() {
+	trigger_sky_map_reference_check();
+}
+
+/* A plate solve of a frame of the image source of the Solver tab, without
+   moving the telescope. */
+void ImagerWindow::trigger_sky_map_reference_check() {
+	static char selected_image_agent[INDIGO_NAME_SIZE];
+	static char selected_mount_agent[INDIGO_NAME_SIZE];
+	static char selected_solver_agent[INDIGO_NAME_SIZE];
+	static char selected_solver_source[INDIGO_NAME_SIZE];
+
+	if (!get_solver_relations(selected_mount_agent, selected_solver_agent, selected_image_agent, selected_solver_source, m_solver_source_select2)) {
+		show_message("Check the framing", "Select the image source on the Solver tab of the telescope first.");
+		return;
+	}
+	indigo_property *wcs = properties.get(selected_solver_agent, AGENT_PLATESOLVER_WCS_PROPERTY_NAME);
+	if (wcs && wcs->state == INDIGO_BUSY_STATE) {
+		m_sky_map_solve_source = SKY_MAP_SOLVE_UNKNOWN;
+		show_message("Check the framing", "The plate solver is busy, try again when it is done.");
+		return;
+	}
+	QtConcurrent::run([&]() {
+		m_property_mutex.lock();
+		set_agent_releated_agent(selected_solver_agent, selected_mount_agent, true);
+		set_agent_releated_agent(selected_solver_agent, selected_solver_source, true);
+		change_solver_exposure_settings_property(selected_solver_agent, m_solver_exposure2);
+		change_agent_start_process(selected_solver_agent, AGENT_PLATESOLVER_START_SOLVE_ITEM_NAME);
+		update_solver_widgets_at_start(selected_image_agent, selected_solver_agent);
+		m_property_mutex.unlock();
+	});
+}
+
+/* Each plate solve of an imager camera frame - compared with the reference.
+   A rotator move between two solves tells which way it turns the frame. */
+void ImagerWindow::on_sky_map_camera_solved(double ra, double dec, double width, double height, double angle, int parity, bool has_rotator, double rotator_position) {
+	SkyMapFrame solve;
+	solve.valid = true;
+	solve.ra = ra;
+	solve.dec = dec;
+	solve.width = width;
+	solve.height = height;
+	solve.angle = sky_map_wrap360(angle);
+	solve.parity = parity;
+	solve.has_rotator = has_rotator;
+	solve.rotator_position = rotator_position;
+	const SkyMapFrame &before = m_sky_map_last_solve;
+	if (before.valid && before.has_rotator && has_rotator) {
+		const double moved = sky_map_wrap180(rotator_position - before.rotator_position);
+		const double turned = sky_map_wrap90(solve.angle - before.angle);
+		/* a clear move, and the frame turned about as much */
+		if (std::abs(moved) >= 2 && std::abs(moved) <= 80 && std::abs(std::abs(turned) - std::abs(moved)) <= std::max(1.0, std::abs(moved) * 0.25)) {
+			const signed char sign = (moved > 0) == (turned > 0) ? 1 : -1;
+			if (conf.sky_map_rotator_sign != sign) {
+				conf.sky_map_rotator_sign = sign;
+				write_conf();
+			}
+		}
+	}
+	m_sky_map_previous_solve = m_sky_map_last_solve;
+	m_sky_map_last_solve = solve;
+	m_sky_map_rotator_note.clear();
+	update_sky_map_reference();
+}
+
+void ImagerWindow::on_sky_map_reference_rotate() {
+	char agent[INDIGO_NAME_SIZE];
+	get_selected_mount_agent(agent);
+	if (properties.get(agent, ROTATOR_POSITION_PROPERTY_NAME) == nullptr) {
+		show_message("Rotate to match", "There is no rotator - select one on the Rotator tab.");
+		return;
+	}
+	const double target = m_sky_map_rotator_target;
+	m_sky_map_rotator_note = QString("The rotator turns to %1°. Check the framing when it stops%2.")
+		.arg(target, 0, 'f', 1)
+		.arg(conf.sky_map_rotator_sign == 0 ? QString(" - the solve also shows Ain which way the rotator turns the frame, if it went the wrong way Rotate to match corrects it") : QString());
+	char message[INDIGO_VALUE_SIZE];
+	snprintf(message, sizeof(message), "Rotating to match the reference frame, rotator to %.1f°", target);
+	window_log(message);
+	update_sky_map_reference();
+	m_sky_map_reference_rotate_button->setEnabled(false);
+	const QByteArray agent_name(agent);
+	QtConcurrent::run([=]() {
+		indigo_change_switch_property_1(nullptr, agent_name.constData(), ROTATOR_ON_POSITION_SET_PROPERTY_NAME, ROTATOR_ON_POSITION_SET_GOTO_ITEM_NAME, true);
+		indigo_change_number_property_1(nullptr, agent_name.constData(), ROTATOR_POSITION_PROPERTY_NAME, ROTATOR_POSITION_ITEM_NAME, target);
+	});
 }

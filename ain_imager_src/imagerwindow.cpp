@@ -551,8 +551,10 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	m_sky_map_status_label->setText(m_sky_map_view->status());
 	load_sky_map_catalog();
 	update_sky_map_frame();
+	load_sky_map_reference();
 	connect(m_sky_map_view, &SkyMapView::objectSelected, this, &ImagerWindow::on_sky_map_object_selected);
 	connect(m_sky_map_view, &SkyMapView::gotoRequested, this, &ImagerWindow::on_sky_map_goto);
+	connect(m_sky_map_view, &SkyMapView::referenceGotoRequested, this, &ImagerWindow::on_sky_map_reference_goto);
 	connect(m_sky_map_view, &SkyMapView::statusChanged, this, &ImagerWindow::on_sky_map_status_changed);
 
 	// Image guide viewer
@@ -669,6 +671,8 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	connect(this, &ImagerWindow::clear_sky_map_location, this, &ImagerWindow::on_clear_sky_map_location);
 	connect(this, &ImagerWindow::set_sky_map_lens_frame, this, &ImagerWindow::on_set_sky_map_lens_frame);
 	connect(this, &ImagerWindow::set_sky_map_solved_frame, this, &ImagerWindow::on_set_sky_map_solved_frame);
+	connect(this, &ImagerWindow::sky_map_camera_solved, this, &ImagerWindow::on_sky_map_camera_solved);
+	connect(this, &ImagerWindow::sky_map_reference_solved, this, &ImagerWindow::on_sky_map_reference_solved);
 
 	connect(this, &ImagerWindow::show_widget, this, &ImagerWindow::on_show);
 	connect(this, &ImagerWindow::set_tooltip, this, &ImagerWindow::on_set_tooltip);

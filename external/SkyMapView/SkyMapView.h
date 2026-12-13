@@ -53,7 +53,9 @@ class QPainter;
  * For framing, deep sky objects of known size are outlined at their size and
  * orientation once the zoom makes them bigger than their marker, and the
  * camera frame - the field of view of the camera, see setCameraFrame() - is
- * drawn at the telescope and at the selected object.
+ * drawn at the telescope and at the selected object. The frame of an image
+ * taken before, see setReferenceFrame(), is drawn where it was, to frame the
+ * camera the same way again.
  *
  * Right ascension is in hours, declination, latitude and longitude are in
  * degrees. Like DomeView the widget is plain Qt - it does not depend on the
@@ -67,7 +69,8 @@ public:
 		ObjectStar = 0,
 		ObjectDeepSky,
 		ObjectSolarSystem,
-		ObjectPosition  /**< a point of the sky, not a catalog object */
+		ObjectPosition,  /**< a point of the sky, not a catalog object */
+		ObjectReference  /**< the reference frame, see setReferenceFrame() */
 	};
 
 	/** The layers that can be hidden, the bits of setHiddenLayers(). Zero -
@@ -79,7 +82,8 @@ public:
 		LayerDeepSky = 0x08,
 		LayerLabels = 0x10,
 		LayerGround = 0x20,
-		LayerCameraFrame = 0x40
+		LayerCameraFrame = 0x40,
+		LayerReferenceFrame = 0x80
 	};
 
 	struct SkyObject {
@@ -149,14 +153,30 @@ public:
 	double cameraFrameWidth() const { return m_frame_width; }
 	double cameraFrameHeight() const { return m_frame_height; }
 
-	/** The rotation of the camera frame - the position angle of the top of
-	 *  the image, degrees east of north, as a plate solve reports it. */
+	/** The rotation of the camera frame, degrees east of north, as the INDIGO
+	 *  plate solvers report it: the position angle of the direction in which
+	 *  the image rows count up. An image shown with its first row at the top
+	 *  has its top at the angle + 180°, the frame marks it with a tick. */
 	void setCameraFrameAngle(double angle);
 	double cameraFrameAngle() const { return m_frame_angle; }
 
 	/** Center on a point of the sky and zoom in so the camera frame fills
 	 *  the view. */
 	void zoomToFrame(double ra, double dec);
+
+	// ------------------------------------------------------------------
+	// Reference frame
+	// ------------------------------------------------------------------
+
+	/** The frame of an image taken before, to frame the camera the same way:
+	 *  its center, its size in degrees and its angle as setCameraFrameAngle()
+	 *  takes it. The name - e.g. the file name - labels it. */
+	void setReferenceFrame(const QString &name, double ra, double dec, double width, double height, double angle);
+	void clearReferenceFrame();
+	bool hasReferenceFrame() const { return m_has_reference; }
+
+	/** Center on the reference frame and zoom in so it fills the view. */
+	void zoomToReferenceFrame();
 
 	// ------------------------------------------------------------------
 	// View
@@ -190,6 +210,8 @@ signals:
 	void objectSelected(const QString &name, double ra, double dec);
 	/** Goto was picked from the context menu. */
 	void gotoRequested(const QString &name, double ra, double dec);
+	/** Goto to the reference frame was picked from the context menu. */
+	void referenceGotoRequested();
 	/** The loading state changed, the text is suitable for a status line. */
 	void statusChanged(const QString &status);
 
@@ -277,8 +299,12 @@ private:
 	double objectRadius(const SkyObject &object) const;
 	bool localAxes(double ra, double dec, const QPointF &point, QPointF &north, QPointF &east) const;
 	bool deepSkyOutline(const SkyObject &object, const QPointF &point, QPointF &major, QPointF &minor) const;
-	QVector<QPointF> frameOutline(double ra, double dec) const;
-	void paintFrame(QPainter &painter, double ra, double dec, const QColor &color, Qt::PenStyle style);
+	QVector<QPointF> frameOutline(double ra, double dec, double width, double height, double angle) const;
+	bool paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style, QPointF *tick_end = nullptr, QPointF *tick_direction = nullptr);
+	void paintReferenceFrame(QPainter &painter);
+	bool insideReferenceFrame(const QPointF &position) const;
+	SkyObject referenceObject() const;
+	void zoomToSize(double ra, double dec, double size);
 	QString frameFit(const SkyObject &object, bool &fits) const;
 
 	// Selection
@@ -323,6 +349,14 @@ private:
 	double m_frame_width = 0;   /**< degrees */
 	double m_frame_height = 0;  /**< degrees */
 	double m_frame_angle = 0;   /**< degrees east of north */
+
+	bool m_has_reference = false;
+	QString m_reference_name;
+	double m_reference_ra = 0;      /**< hours */
+	double m_reference_dec = 0;     /**< degrees */
+	double m_reference_width = 0;   /**< degrees */
+	double m_reference_height = 0;  /**< degrees */
+	double m_reference_angle = 0;   /**< degrees east of north, as m_frame_angle */
 
 	int m_hidden_layers = 0;
 

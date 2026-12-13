@@ -1087,6 +1087,15 @@ bool ImagerWindow::get_solver_relations(char *selected_mount_agent, char* select
 	strncpy(selected_solver_source, selected_image_agent, INDIGO_NAME_SIZE);
 	add_indigo_device_domain(selected_image_agent, domain_name);
 	m_last_solver_source = QString(selected_solver_source);
+	if (m_last_solver_source.startsWith("Imager Agent")) {
+		m_sky_map_solve_source = SKY_MAP_SOLVE_IMAGER;
+	} else if (m_last_solver_source.startsWith("Guider Agent")) {
+		m_sky_map_solve_source = SKY_MAP_SOLVE_GUIDER;
+	} else if (solver_source_select->currentData().toString() == AGENT_PLATESOLVER_IMAGE_PROPERTY_NAME) {
+		m_sky_map_solve_source = SKY_MAP_SOLVE_FILE;
+	} else {
+		m_sky_map_solve_source = SKY_MAP_SOLVE_UNKNOWN;
+	}
 
 	get_selected_mount_agent(selected_mount_agent);
 	remove_indigo_device_domain(selected_mount_agent, 1);

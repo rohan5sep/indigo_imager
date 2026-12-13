@@ -241,10 +241,12 @@ brew uninstall --cask ain-imager && brew untrust --cask rohan5sep/ain/ain-imager
 
 Limits of the macOS build:
 
-- **macOS 26 (Tahoe) or later, Apple Silicon only.** `macdeployqt` bundles
-  Homebrew's own libraries next to Qt (glib, pcre2, libpng, zstd, xz).
-  Homebrew builds those for the macOS version of its bottles, currently 26,
-  and the cask declares that minimum. Supporting older macOS needs Qt from
+- **macOS 27 (Golden Gate) or later, Apple Silicon only.** `macdeployqt`
+  bundles Homebrew's own libraries next to Qt (glib, gettext's libintl,
+  pcre2, libpng, zstd, xz). Homebrew builds those for the macOS version of
+  its bottles, so the minimum follows the newest one bundled: 26 for
+  `3.2-0+skymap1`, 27 since gettext 1.0. `build_dmg.sh` reads it from the
+  binaries and the cask declares it. Supporting older macOS needs Qt from
   the Qt online installer instead of Homebrew, as upstream's
   `MACDEPLOYQT=~/Qt/6.x/...` default does. Intel Macs need an x86_64 build.
 - **Not notarized.** The apps are ad-hoc signed, not signed with an Apple

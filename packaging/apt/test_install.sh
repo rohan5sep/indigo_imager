@@ -3,6 +3,7 @@
 #
 # Usage: packaging/apt/test_install.sh <repo-dir> [image ...]
 #   ARCHES="amd64 arm64" (default) selects the platforms to test.
+#   INDIGO_APT_SOURCE overrides the apt line for the upstream INDIGO repo.
 #   Default images: debian:bookworm debian:trixie ubuntu:24.04 ubuntu:26.04
 #
 # A copy of <repo-dir> is signed with a throwaway key made inside a container
@@ -30,6 +31,8 @@ IMAGES="${*:-debian:bookworm debian:trixie ubuntu:24.04 ubuntu:26.04}"
 ARCHES="${ARCHES:-amd64 arm64}"
 PACKAGE="${PACKAGE:-ain-imager-indigo3}"
 INDIGO_PACKAGE="${INDIGO_PACKAGE:-indigo3}"
+# Where indigo3 comes from; see INDIGO_APT_SOURCE in build_debs.sh for a local copy.
+INDIGO_APT_SOURCE="${INDIGO_APT_SOURCE:-deb [trusted=yes] https://indigo-astronomy.github.io/indigo_ppa/ppa indigo main}"
 NET="ain-apt-test"
 SERVER="ain-apt-http"
 
@@ -76,7 +79,7 @@ apt-get -qq -y install --no-install-recommends ca-certificates curl >/dev/null
 # --- the steps from packaging/README.md, with the test server's URL ---
 install -d -m 0755 /etc/apt/keyrings
 curl -fsSL http://$SERVER:8000/ain-apt.gpg -o /etc/apt/keyrings/ain-apt.gpg
-echo "deb [trusted=yes] https://indigo-astronomy.github.io/indigo_ppa/ppa indigo main" >/etc/apt/sources.list.d/indigo.list
+echo "$INDIGO_APT_SOURCE" >/etc/apt/sources.list.d/indigo.list
 echo "deb [signed-by=/etc/apt/keyrings/ain-apt.gpg] http://$SERVER:8000 stable main" >/etc/apt/sources.list.d/ain-apt.list
 printf 'Package: $PACKAGE\nPin: release o=ain-apt\nPin-Priority: 900\n' >/etc/apt/preferences.d/ain-apt.pref
 apt-get -qq update

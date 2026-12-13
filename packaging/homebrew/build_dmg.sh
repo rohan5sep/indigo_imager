@@ -99,6 +99,7 @@ case "${MINOS%%.*}" in
 	14) MACOS=":sonoma" ;;
 	15) MACOS=":sequoia" ;;
 	26) MACOS=":tahoe" ;;
+	27) MACOS=":golden_gate" ;;
 	*)  echo "No Homebrew macOS symbol known for $MINOS; extend the list in $0" >&2; exit 1 ;;
 esac
 case "$ARCH" in

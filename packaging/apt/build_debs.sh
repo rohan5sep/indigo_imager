@@ -10,6 +10,11 @@
 #
 # The source is taken from the committed git ref with `git archive`, so
 # uncommitted changes in the working tree are not packaged.
+#
+# Env: INDIGO_APT_SOURCE - the apt line the build installs INDIGO from
+# (default: the upstream repository, see the Dockerfile). Point it at a
+# local copy when the upstream one is slow from inside Docker, e.g.
+#   INDIGO_APT_SOURCE="deb [trusted=yes] http://host.docker.internal:8765/ppa indigo main"
 
 set -euo pipefail
 
@@ -66,12 +71,17 @@ for ARCH in $ARCHES; do
 		*)   IMAGE="$NAMESPACE/$BASE_IMAGE" ;;
 	esac
 	echo "=== Building $ARCH ($PLATFORM, $IMAGE)"
+	SOURCE_ARG=()
+	if [ -n "${INDIGO_APT_SOURCE:-}" ]; then
+		SOURCE_ARG=(--build-arg "INDIGO_APT_SOURCE=$INDIGO_APT_SOURCE")
+	fi
 	docker buildx build \
 		--platform "$PLATFORM" \
 		--build-arg BASE_IMAGE="$IMAGE" \
 		--build-arg FLAVOR="$FLAVOR" \
 		--build-arg VERSION="$VERSION" \
 		--build-arg JOBS="$JOBS" \
+		${SOURCE_ARG[@]+"${SOURCE_ARG[@]}"} \
 		--output "type=local,dest=$OUT_DIR" \
 		"$CONTEXT"
 done

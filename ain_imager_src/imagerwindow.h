@@ -59,6 +59,7 @@ class BalanceBar;
 #include <QScrollArea>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QSlider>
 #include <QLCDNumber>
 #include <QMessageBox>
 #include <QActionGroup>
@@ -284,6 +285,9 @@ signals:
 	   image, see on_sky_map_reference_load() */
 	void sky_map_camera_solved(double ra, double dec, double width, double height, double angle, int parity, bool has_rotator, double rotator_position);
 	void sky_map_reference_solved(bool solved, double ra, double dec, double width, double height, double angle, int parity);
+	/* a plate solve of an image ended, SKY_MAP_SOLVE_IMAGER, _GUIDER or _FILE
+	   - its image is laid on the sky map */
+	void sky_map_image_solved(int source, double ra, double dec, double width, double height, double angle, int parity);
 
 	void set_combobox_current_text(QComboBox *combobox, const QString &item);
 	void set_combobox_current_index(QComboBox *combobox, int index);
@@ -566,6 +570,8 @@ public slots:
 	void on_sky_map_reference_rotate();
 	void on_sky_map_camera_solved(double ra, double dec, double width, double height, double angle, int parity, bool has_rotator, double rotator_position);
 	void on_sky_map_reference_solved(bool solved, double ra, double dec, double width, double height, double angle, int parity);
+	void on_sky_map_image_solved(int source, double ra, double dec, double width, double height, double angle, int parity);
+	void on_sky_map_image_opacity_changed(int percent);
 
 	void on_custom_object_populate() {
 		QString ra_str(indigo_dtos(m_mount_ra, "%d:%02d:%04.1f"));
@@ -1240,6 +1246,7 @@ private:
 	QString m_sky_map_reference_name;    /* the file name */
 	QString m_sky_map_reference_origin;  /* where the frame came from, for the label */
 	QString m_sky_map_reference_pending; /* the path of the image being solved */
+	QString m_sky_map_reference_path;    /* the image, laid on the map in the frame */
 	SkyMapFrame m_sky_map_last_solve;
 	SkyMapFrame m_sky_map_previous_solve;
 	QString m_sky_map_rotator_note;      /* after a rotator move, until the next solve */
@@ -1252,6 +1259,19 @@ private:
 	QPushButton *m_sky_map_reference_check_button = nullptr;
 	QPushButton *m_sky_map_reference_rotate_button = nullptr;
 	double m_sky_map_rotator_target = 0;
+
+	/* The images laid on the map - that of the last plate solve and that of
+	   the reference frame. They are loaded and scaled down in another thread,
+	   the generations tell which load is the last one. */
+	QCheckBox *m_sky_map_solved_image_cbox;
+	QCheckBox *m_sky_map_reference_image_cbox;
+	QSlider *m_sky_map_image_opacity = nullptr;
+	QLabel *m_sky_map_image_label = nullptr;
+	QString m_sky_map_solved_image_note;     /* what the image on the map is */
+	QString m_sky_map_reference_image_note;  /* why the reference image is not on it */
+	QString m_sky_map_solve_file;            /* the file uploaded to the solver */
+	int m_sky_map_solved_image_generation = 0;
+	int m_sky_map_reference_image_generation = 0;
 
 	/* What a plate solve Ain started is of - set when it starts, taken by the
 	   WCS handler when it ends, the solver reports an intermediate OK before. */
@@ -1489,11 +1509,13 @@ private:
 	void update_sky_map_server();
 	void load_sky_map_catalog();
 	void update_sky_map_frame();
-	void set_sky_map_reference(const QString &name, const QString &origin, double ra, double dec, double width, double height, double angle, int parity);
+	void set_sky_map_reference(const QString &name, const QString &path, const QString &origin, double ra, double dec, double width, double height, double angle, int parity);
 	void save_sky_map_reference() const;
 	void load_sky_map_reference();
 	void update_sky_map_reference();
 	void trigger_sky_map_reference_check();
+	void load_sky_map_reference_image();
+	void update_sky_map_image_label();
 
 	void change_rotator_position_property(const char *agent) const;
 	void change_rotator_sync_property(const char *agent) const;

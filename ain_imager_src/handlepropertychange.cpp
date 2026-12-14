@@ -743,6 +743,9 @@ void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 				w->set_text(w->m_solver_status_label1, "<img src=\":resource/led-green.png\"> Solved");
 				w->set_text(w->m_solver_status_label2, "<img src=\":resource/led-green.png\"> Solved");
 				w->set_enabled(w->m_load_coords_button, true);
+				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_IMAGER || solve_source == ImagerWindow::SKY_MAP_SOLVE_GUIDER || solve_source == ImagerWindow::SKY_MAP_SOLVE_FILE) {
+					w->sky_map_image_solved(solve_source, ra_j2000, dec_j2000, width, height, angle, parity);
+				}
 				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_REFERENCE) {
 					w->sky_map_reference_solved(true, ra_j2000, dec_j2000, width, height, angle, parity);
 				} else if (solve_source != ImagerWindow::SKY_MAP_SOLVE_GUIDER) {

@@ -55,7 +55,9 @@ class QPainter;
  * camera frame - the field of view of the camera, see setCameraFrame() - is
  * drawn at the telescope and at the selected object. The frame of an image
  * taken before, see setReferenceFrame(), is drawn where it was, to frame the
- * camera the same way again.
+ * camera the same way again. The image of the last plate solve, see
+ * setSolvedImage(), and that of the reference frame are laid on the chart
+ * where they were taken.
  *
  * Right ascension is in hours, declination, latitude and longitude are in
  * degrees. Like DomeView the widget is plain Qt - it does not depend on the
@@ -83,7 +85,9 @@ public:
 		LayerLabels = 0x10,
 		LayerGround = 0x20,
 		LayerCameraFrame = 0x40,
-		LayerReferenceFrame = 0x80
+		LayerReferenceFrame = 0x80,
+		LayerSolvedImage = 0x100,
+		LayerReferenceImage = 0x200
 	};
 
 	struct SkyObject {
@@ -177,6 +181,36 @@ public:
 
 	/** Center on the reference frame and zoom in so it fills the view. */
 	void zoomToReferenceFrame();
+
+	// ------------------------------------------------------------------
+	// Images
+	// ------------------------------------------------------------------
+
+	/** An image laid on the chart where it was taken - the image of the last
+	 *  plate solve. It is as it is shown, its first row at the top, and its
+	 *  plate solution is the center, the size in degrees and the angle as
+	 *  setReferenceFrame() takes them, with the parity as the INDIGO solvers
+	 *  report it: 1 if the columns of the image count up toward the position
+	 *  angle of its top + 90°, -1 if toward the top - 90°. The image is scaled
+	 *  down to chartImage(). */
+	void setSolvedImage(const QImage &image, double ra, double dec, double width, double height, double angle, int parity);
+	void clearSolvedImage();
+	bool hasSolvedImage() const { return !m_solved_image.isNull(); }
+
+	/** The image of the reference frame, laid on the chart in it - the parity
+	 *  as setSolvedImage() takes it. clearReferenceFrame() clears it too. */
+	void setReferenceImage(const QImage &image, int parity);
+	void clearReferenceImage();
+	bool hasReferenceImage() const { return !m_reference_image.isNull(); }
+
+	/** How opaque the images are, from 0 to 1. */
+	void setImageOpacity(double opacity);
+	double imageOpacity() const { return m_image_opacity; }
+
+	/** An image the way the chart keeps it - at most 2048 pixels across, in
+	 *  a format quick to draw. setSolvedImage() and setReferenceImage() make
+	 *  it, for a large image it can be made before in another thread. */
+	static QImage chartImage(const QImage &image);
 
 	// ------------------------------------------------------------------
 	// View
@@ -301,6 +335,7 @@ private:
 	bool deepSkyOutline(const SkyObject &object, const QPointF &point, QPointF &major, QPointF &minor) const;
 	QVector<QPointF> frameOutline(double ra, double dec, double width, double height, double angle) const;
 	bool paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style, QPointF *tick_end = nullptr, QPointF *tick_direction = nullptr);
+	void paintImage(QPainter &painter, const QImage &image, double ra, double dec, double width, double height, double angle, int parity);
 	void paintReferenceFrame(QPainter &painter);
 	bool insideReferenceFrame(const QPointF &position) const;
 	SkyObject referenceObject() const;
@@ -357,6 +392,17 @@ private:
 	double m_reference_width = 0;   /**< degrees */
 	double m_reference_height = 0;  /**< degrees */
 	double m_reference_angle = 0;   /**< degrees east of north, as m_frame_angle */
+	QImage m_reference_image;       /**< see chartImage() */
+	int m_reference_parity = 1;
+
+	QImage m_solved_image;          /**< see chartImage() */
+	double m_solved_ra = 0;         /**< hours */
+	double m_solved_dec = 0;        /**< degrees */
+	double m_solved_width = 0;      /**< degrees */
+	double m_solved_height = 0;     /**< degrees */
+	double m_solved_angle = 0;      /**< degrees east of north, as m_frame_angle */
+	int m_solved_parity = 1;
+	double m_image_opacity = 0.8;
 
 	int m_hidden_layers = 0;
 

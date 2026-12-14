@@ -1160,6 +1160,7 @@ void ImagerWindow::trigger_solve() {
 			if(!open_image(file_name, &image_size, &image_data)) {
 				return;
 			}
+			m_sky_map_solve_file = file_name;
 		}
 	}
 

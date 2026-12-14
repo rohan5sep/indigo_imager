@@ -19,6 +19,7 @@
 #include "SkyMapView.h"
 
 #include <QPainter>
+#include <QTransform>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -62,6 +63,9 @@ constexpr int REFRESH_INTERVAL = 5000;  /* ms - the sky turns 1.25' meanwhile */
 constexpr double SEGMENT_STEP = 2;      /* degrees, great circles are drawn in steps of it */
 constexpr double FRAME_FILL = 0.55;     /* part of the view the frame takes after zoomToFrame() */
 constexpr double INSIDE_OUTLINE = 4;    /* pixels - the distance of a click inside an outline */
+constexpr int MAX_IMAGE_SIZE = 2048;    /* pixels, the longer side of an image on the chart */
+constexpr double IMAGE_TILE = 1;        /* degrees, the size of the tiles an image is drawn in */
+constexpr int MAX_IMAGE_TILES = 16;     /* tiles along a side of an image */
 
 const QColor BACKGROUND_COLOR(8, 12, 24);
 const QColor GRID_COLOR(45, 65, 105, 130);
@@ -111,6 +115,42 @@ double normalize_ra(double ra) {
 		ra += 24.0;
 	}
 	return ra;
+}
+
+/* A point (x to the east, y to the north) of the plane touching the sky at
+   ra, dec - the gnomonic projection of a frame - taken back to the sky. */
+void tangent_to_sky(double ra, double sin_dec0, double cos_dec0, double x, double y, double &point_ra, double &point_dec) {
+	const double rho = std::hypot(x, y);
+	if (rho < 1e-12) {
+		point_ra = normalize_ra(ra);
+		point_dec = std::asin(std::max(-1.0, std::min(1.0, sin_dec0))) / DEG;
+		return;
+	}
+	const double c = std::atan(rho);
+	const double sin_c = std::sin(c), cos_c = std::cos(c);
+	const double sin_dec = cos_c * sin_dec0 + y * sin_c * cos_dec0 / rho;
+	point_dec = std::asin(std::max(-1.0, std::min(1.0, sin_dec))) / DEG;
+	const double d_ra = std::atan2(x * sin_c, rho * cos_dec0 * cos_c - y * sin_dec0 * sin_c);
+	point_ra = normalize_ra(ra + d_ra / DEG / 15);
+}
+
+/* The four corners of a quadrilateral turn the same way. */
+bool convex_quad(const QPointF corners[4]) {
+	int sign = 0;
+	for (int i = 0; i < 4; i++) {
+		const QPointF a = corners[(i + 1) % 4] - corners[i];
+		const QPointF b = corners[(i + 2) % 4] - corners[(i + 1) % 4];
+		const double cross = a.x() * b.y() - a.y() * b.x();
+		if (std::abs(cross) < 1e-9) {
+			continue;
+		}
+		const int turn = cross > 0 ? 1 : -1;
+		if (sign != 0 && turn != sign) {
+			return false;
+		}
+		sign = turn;
+	}
+	return sign != 0;
 }
 
 /* A size in degrees - in arcminutes below 2 degrees. */
@@ -733,6 +773,7 @@ void SkyMapView::setReferenceFrame(const QString &name, double ra, double dec, d
 }
 
 void SkyMapView::clearReferenceFrame() {
+	m_reference_image = QImage();
 	if (!m_has_reference) {
 		return;
 	}
@@ -757,6 +798,74 @@ SkyMapView::SkyObject SkyMapView::referenceObject() const {
 	object.ra = m_reference_ra;
 	object.dec = m_reference_dec;
 	return object;
+}
+
+// ----------------------------------------------------------------------
+// Images
+// ----------------------------------------------------------------------
+
+QImage SkyMapView::chartImage(const QImage &image) {
+	if (image.isNull()) {
+		return QImage();
+	}
+	QImage chart = image;
+	if (std::max(chart.width(), chart.height()) > MAX_IMAGE_SIZE) {
+		chart = chart.scaled(MAX_IMAGE_SIZE, MAX_IMAGE_SIZE, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+	}
+	if (chart.format() != QImage::Format_RGB32 && chart.format() != QImage::Format_ARGB32_Premultiplied) {
+		chart = chart.convertToFormat(QImage::Format_RGB32);
+	}
+	return chart;
+}
+
+void SkyMapView::setSolvedImage(const QImage &image, double ra, double dec, double width, double height, double angle, int parity) {
+	if (image.isNull() || width <= 0 || height <= 0) {
+		clearSolvedImage();
+		return;
+	}
+	m_solved_image = chartImage(image);
+	m_solved_ra = normalize_ra(ra);
+	m_solved_dec = dec;
+	m_solved_width = width;
+	m_solved_height = height;
+	m_solved_angle = angle;
+	m_solved_parity = parity < 0 ? -1 : 1;
+	update();
+}
+
+void SkyMapView::clearSolvedImage() {
+	if (m_solved_image.isNull()) {
+		return;
+	}
+	m_solved_image = QImage();
+	update();
+}
+
+void SkyMapView::setReferenceImage(const QImage &image, int parity) {
+	if (image.isNull()) {
+		clearReferenceImage();
+		return;
+	}
+	m_reference_image = chartImage(image);
+	m_reference_parity = parity < 0 ? -1 : 1;
+	update();
+}
+
+void SkyMapView::clearReferenceImage() {
+	if (m_reference_image.isNull()) {
+		return;
+	}
+	m_reference_image = QImage();
+	update();
+}
+
+void SkyMapView::setImageOpacity(double opacity) {
+	opacity = std::max(0.0, std::min(1.0, opacity));
+	if (opacity == m_image_opacity) {
+		return;
+	}
+	m_image_opacity = opacity;
+	update();
 }
 
 // ----------------------------------------------------------------------
@@ -970,6 +1079,14 @@ void SkyMapView::paintEvent(QPaintEvent *event) {
 
 	if (!(m_hidden_layers & LayerGrid)) {
 		paintGrid(painter);
+	}
+	/* under the stars, the outlines and the frames - they show how the image
+	   is framed */
+	if (m_has_reference && !m_reference_image.isNull() && !(m_hidden_layers & LayerReferenceImage)) {
+		paintImage(painter, m_reference_image, m_reference_ra, m_reference_dec, m_reference_width, m_reference_height, m_reference_angle, m_reference_parity);
+	}
+	if (!m_solved_image.isNull() && !(m_hidden_layers & LayerSolvedImage)) {
+		paintImage(painter, m_solved_image, m_solved_ra, m_solved_dec, m_solved_width, m_solved_height, m_solved_angle, m_solved_parity);
 	}
 	m_label_rects.clear();
 	QVector<HorizonLabel> horizon_labels;
@@ -1205,19 +1322,9 @@ QVector<QPointF> SkyMapView::frameOutline(double ra, double dec, double width, d
 	const double right_x = std::cos(angle), right_y = -std::sin(angle);
 	const double sin_dec0 = std::sin(dec * DEG), cos_dec0 = std::cos(dec * DEG);
 	auto add = [&](double s, double t) {
-		const double x = s * right_x + t * up_x;
-		const double y = s * right_y + t * up_y;
-		const double rho = std::hypot(x, y);
-		if (rho < 1e-12) {
-			points.append(QPointF(ra, dec));
-			return;
-		}
-		const double c = std::atan(rho);
-		const double sin_c = std::sin(c), cos_c = std::cos(c);
-		const double sin_dec = cos_c * sin_dec0 + y * sin_c * cos_dec0 / rho;
-		const double point_dec = std::asin(std::max(-1.0, std::min(1.0, sin_dec))) / DEG;
-		const double d_ra = std::atan2(x * sin_c, rho * cos_dec0 * cos_c - y * sin_dec0 * sin_c);
-		points.append(QPointF(normalize_ra(ra + d_ra / DEG / 15), point_dec));
+		double point_ra, point_dec;
+		tangent_to_sky(ra, sin_dec0, cos_dec0, s * right_x + t * up_x, s * right_y + t * up_y, point_ra, point_dec);
+		points.append(QPointF(point_ra, point_dec));
 	};
 	const int steps = 16;
 	const double corners[5][2] = {
@@ -1266,6 +1373,109 @@ bool SkyMapView::paintFrame(QPainter &painter, double ra, double dec, double wid
 		}
 	}
 	return false;
+}
+
+/* An image laid on the chart where its plate solution puts it. The image is
+   the gnomonic projection of the sky and the chart the stereographic one -
+   over a degree or so the one goes to the other with a projective transform,
+   so the image is drawn in tiles, each with the transform that takes its
+   corners where they are on the chart. The tiles are drawn opaque to a layer
+   and the layer with the opacity of the images, so they do not show where
+   they overlap. */
+void SkyMapView::paintImage(QPainter &painter, const QImage &image, double ra, double dec, double width, double height, double angle, int parity) {
+	if (image.isNull() || width <= 0 || height <= 0 || m_image_opacity <= 0) {
+		return;
+	}
+	const double half_width = std::tan(width / 2 * DEG), half_height = std::tan(height / 2 * DEG);
+	/* the top of the image, the first row, as in frameOutline() - the columns
+	   count up 90° east of it for parity 1, west of it for -1 */
+	const double up_angle = (angle + 180) * DEG;
+	const double up_x = std::sin(up_angle), up_y = std::cos(up_angle);
+	const double side = parity < 0 ? -1 : 1;
+	const double right_x = side * std::cos(up_angle), right_y = -side * std::sin(up_angle);
+	const double sin_dec0 = std::sin(dec * DEG), cos_dec0 = std::cos(dec * DEG);
+
+	const int columns = std::max(1, std::min(MAX_IMAGE_TILES, (int)std::ceil(width / IMAGE_TILE)));
+	const int rows = std::max(1, std::min(MAX_IMAGE_TILES, (int)std::ceil(height / IMAGE_TILE)));
+	const int stride = columns + 1;
+	QVector<QPointF> points(stride * (rows + 1));
+	QVector<bool> valid(points.size(), false);
+	double min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+	bool any = false;
+	for (int j = 0; j <= rows; j++) {
+		const double t = (1 - 2.0 * j / rows) * half_height;
+		for (int i = 0; i <= columns; i++) {
+			const double s = (2.0 * i / columns - 1) * half_width;
+			double point_ra, point_dec;
+			tangent_to_sky(ra, sin_dec0, cos_dec0, s * right_x + t * up_x, s * right_y + t * up_y, point_ra, point_dec);
+			const int k = j * stride + i;
+			if (!project(point_ra, point_dec, points[k])) {
+				continue;
+			}
+			valid[k] = true;
+			const QPointF &point = points.at(k);
+			if (!any) {
+				min_x = max_x = point.x();
+				min_y = max_y = point.y();
+				any = true;
+			} else {
+				min_x = std::min(min_x, point.x());
+				max_x = std::max(max_x, point.x());
+				min_y = std::min(min_y, point.y());
+				max_y = std::max(max_y, point.y());
+			}
+		}
+	}
+	if (!any) {
+		return;
+	}
+	const QRect area = QRectF(min_x, min_y, max_x - min_x, max_y - min_y).toAlignedRect().adjusted(-2, -2, 2, 2).intersected(rect());
+	if (area.isEmpty()) {
+		return;
+	}
+	/* at the resolution of the screen, the painter works in the pixels of
+	   the widget */
+	const qreal ratio = devicePixelRatioF();
+	QImage layer((QSizeF(area.size()) * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+	layer.setDevicePixelRatio(ratio);
+	layer.fill(Qt::transparent);
+	QPainter layer_painter(&layer);
+	layer_painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+	const QTransform offset = QTransform::fromTranslate(-area.x(), -area.y());
+	const QRectF image_rect(image.rect());
+	const double tile_width = image_rect.width() / columns, tile_height = image_rect.height() / rows;
+	for (int j = 0; j < rows; j++) {
+		for (int i = 0; i < columns; i++) {
+			const int k = j * stride + i;
+			const int corners[4] = { k, k + 1, k + stride + 1, k + stride };
+			QPointF to[4];
+			bool drawable = true;
+			for (int c = 0; c < 4 && drawable; c++) {
+				drawable = valid.at(corners[c]);
+				to[c] = points.at(corners[c]);
+			}
+			if (!drawable || !convex_quad(to)) {
+				continue;
+			}
+			const QRectF tile(i * tile_width, j * tile_height, tile_width, tile_height);
+			QPolygonF from_quad, to_quad;
+			from_quad << tile.topLeft() << tile.topRight() << tile.bottomRight() << tile.bottomLeft();
+			to_quad << to[0] << to[1] << to[2] << to[3];
+			QTransform transform;
+			if (!QTransform::quadToQuad(from_quad, to_quad, transform)) {
+				continue;
+			}
+			layer_painter.setTransform(transform * offset);
+			/* a little over the tile, the tiles leave no gaps between them */
+			const QRectF drawn = tile.adjusted(-0.5, -0.5, 0.5, 0.5).intersected(image_rect);
+			layer_painter.drawImage(drawn, image, drawn);
+		}
+	}
+	layer_painter.end();
+	painter.save();
+	painter.setOpacity(m_image_opacity);
+	painter.drawImage(area.topLeft(), layer);
+	painter.restore();
 }
 
 /* The reference frame, labeled with its name beyond the tick at its top. */

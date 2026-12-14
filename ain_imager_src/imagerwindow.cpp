@@ -546,7 +546,8 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 
 	// Sky map - an overlay of the image viewer, shown on the "Sky map" tab of the telescope tab
 	m_sky_map_view = new SkyMapView(m_imager_viewer);
-	m_sky_map_view->setHiddenLayers(conf.sky_map_hidden_layers);
+	m_sky_map_view->setHiddenLayers(conf.sky_map_hidden_layers | (conf.sky_map_hidden_images << 8));
+	m_sky_map_view->setImageOpacity((conf.sky_map_image_opacity == 0 ? 80 : conf.sky_map_image_opacity) / 100.0);
 	m_sky_map_view->setVisible(false);
 	m_sky_map_status_label->setText(m_sky_map_view->status());
 	load_sky_map_catalog();
@@ -673,6 +674,7 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	connect(this, &ImagerWindow::set_sky_map_solved_frame, this, &ImagerWindow::on_set_sky_map_solved_frame);
 	connect(this, &ImagerWindow::sky_map_camera_solved, this, &ImagerWindow::on_sky_map_camera_solved);
 	connect(this, &ImagerWindow::sky_map_reference_solved, this, &ImagerWindow::on_sky_map_reference_solved);
+	connect(this, &ImagerWindow::sky_map_image_solved, this, &ImagerWindow::on_sky_map_image_solved);
 
 	connect(this, &ImagerWindow::show_widget, this, &ImagerWindow::on_show);
 	connect(this, &ImagerWindow::set_tooltip, this, &ImagerWindow::on_set_tooltip);

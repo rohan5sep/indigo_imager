@@ -35,6 +35,8 @@
 #include <QMenu>
 #include <QAction>
 #include <QMouseEvent>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QWheelEvent>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
@@ -62,6 +64,11 @@ constexpr int GROUND_STEP = 4;          /* pixels per sample of the ground */
 constexpr int REFRESH_INTERVAL = 5000;  /* ms - the sky turns 1.25' meanwhile */
 constexpr double SEGMENT_STEP = 2;      /* degrees, great circles are drawn in steps of it */
 constexpr double FRAME_FILL = 0.55;     /* part of the view the frame takes after zoomToFrame() */
+constexpr double HANDLE_DISTANCE = 15;  /* pixels from the top edge of the camera frame to its handle */
+constexpr double HANDLE_RADIUS = 5;     /* pixels */
+constexpr double HANDLE_REACH = 9;      /* pixels from the handle it takes the mouse */
+constexpr double HANDLE_MIN_FRAME = 12; /* pixels from the center to the top edge, a smaller frame has no handle */
+constexpr double SIZE_MIN_FRAME = 30;   /* pixels across, a smaller camera frame is not labeled with its size */
 constexpr double INSIDE_OUTLINE = 4;    /* pixels - the distance of a click inside an outline */
 constexpr int MAX_IMAGE_SIZE = 2048;    /* pixels, the longer side of an image on the chart */
 constexpr double IMAGE_TILE = 1;        /* degrees, the size of the tiles an image is drawn in */
@@ -84,7 +91,6 @@ const QColor TELESCOPE_COLOR(255, 70, 70);
 const QColor SLEWING_COLOR(255, 170, 40);
 const QColor TARGET_COLOR(90, 170, 255);
 const QColor SELECTION_COLOR(110, 230, 110);
-const QColor REFERENCE_COLOR(205, 135, 255);
 const QColor INFO_BACKGROUND_COLOR(16, 20, 32, 210);
 const QColor INFO_TEXT_COLOR(220, 220, 220);
 const QColor INFO_DIM_COLOR(150, 155, 165);
@@ -107,6 +113,14 @@ const char *FILE_NAMES[] = {
 /* Deep sky objects of unknown magnitude are taken for faint ones. */
 double deep_sky_magnitude(double mag) {
 	return mag < 90 ? mag : 12;
+}
+
+/* A frame size, both sides in degrees from 2 degrees on, else in arcminutes. */
+QString frame_size_text(double width, double height) {
+	if (std::max(width, height) >= 2) {
+		return QString("%1%3 %2 %4%3").arg(width, 0, 'f', 1).arg(QChar(0x00D7)).arg(QChar(0x00B0)).arg(height, 0, 'f', 1);
+	}
+	return QString("%1%3 %2 %4%3").arg(width * 60, 0, 'f', 1).arg(QChar(0x00D7)).arg(QChar(0x2032)).arg(height * 60, 0, 'f', 1);
 }
 
 double normalize_ra(double ra) {
@@ -151,14 +165,6 @@ bool convex_quad(const QPointF corners[4]) {
 		sign = turn;
 	}
 	return sign != 0;
-}
-
-/* A size in degrees - in arcminutes below 2 degrees. */
-QString format_size(double degrees) {
-	if (degrees >= 2) {
-		return QString("%1%2").arg(degrees, 0, 'f', 1).arg(QChar(0x00B0));
-	}
-	return QString("%1%2").arg(degrees * 60, 0, 'f', 1).arg(QChar(0x2032));
 }
 
 /* The GeoJSON of the server has the right ascension as a longitude in
@@ -747,60 +753,6 @@ void SkyMapView::zoomToSize(double ra, double dec, double size) {
 }
 
 // ----------------------------------------------------------------------
-// Reference frame
-// ----------------------------------------------------------------------
-
-void SkyMapView::setReferenceFrame(const QString &name, double ra, double dec, double width, double height, double angle) {
-	if (width <= 0 || height <= 0) {
-		clearReferenceFrame();
-		return;
-	}
-	angle = std::fmod(angle, 360.0);
-	if (angle < 0) {
-		angle += 360;
-	}
-	m_has_reference = true;
-	m_reference_name = name;
-	m_reference_ra = normalize_ra(ra);
-	m_reference_dec = dec;
-	m_reference_width = width;
-	m_reference_height = height;
-	m_reference_angle = angle;
-	if (m_has_selection && m_selection.type == ObjectReference) {
-		m_selection = referenceObject();
-	}
-	update();
-}
-
-void SkyMapView::clearReferenceFrame() {
-	m_reference_image = QImage();
-	if (!m_has_reference) {
-		return;
-	}
-	m_has_reference = false;
-	if (m_has_selection && m_selection.type == ObjectReference) {
-		m_has_selection = false;
-	}
-	update();
-}
-
-void SkyMapView::zoomToReferenceFrame() {
-	if (m_has_reference) {
-		zoomToSize(m_reference_ra, m_reference_dec, std::max(m_reference_width, m_reference_height));
-	}
-}
-
-SkyMapView::SkyObject SkyMapView::referenceObject() const {
-	SkyObject object;
-	object.type = ObjectReference;
-	object.name = "Reference frame";
-	object.label = m_reference_name;
-	object.ra = m_reference_ra;
-	object.dec = m_reference_dec;
-	return object;
-}
-
-// ----------------------------------------------------------------------
 // Images
 // ----------------------------------------------------------------------
 
@@ -838,24 +790,6 @@ void SkyMapView::clearSolvedImage() {
 		return;
 	}
 	m_solved_image = QImage();
-	update();
-}
-
-void SkyMapView::setReferenceImage(const QImage &image, int parity) {
-	if (image.isNull()) {
-		clearReferenceImage();
-		return;
-	}
-	m_reference_image = chartImage(image);
-	m_reference_parity = parity < 0 ? -1 : 1;
-	update();
-}
-
-void SkyMapView::clearReferenceImage() {
-	if (m_reference_image.isNull()) {
-		return;
-	}
-	m_reference_image = QImage();
 	update();
 }
 
@@ -1082,9 +1016,6 @@ void SkyMapView::paintEvent(QPaintEvent *event) {
 	}
 	/* under the stars, the outlines and the frames - they show how the image
 	   is framed */
-	if (m_has_reference && !m_reference_image.isNull() && !(m_hidden_layers & LayerReferenceImage)) {
-		paintImage(painter, m_reference_image, m_reference_ra, m_reference_dec, m_reference_width, m_reference_height, m_reference_angle, m_reference_parity);
-	}
 	if (!m_solved_image.isNull() && !(m_hidden_layers & LayerSolvedImage)) {
 		paintImage(painter, m_solved_image, m_solved_ra, m_solved_dec, m_solved_width, m_solved_height, m_solved_angle, m_solved_parity);
 	}
@@ -1110,9 +1041,6 @@ void SkyMapView::paintEvent(QPaintEvent *event) {
 		}
 		paintHorizon(painter, lst, horizon_labels);
 	}
-	if (m_has_reference && !(m_hidden_layers & LayerReferenceFrame)) {
-		paintReferenceFrame(painter);
-	}
 	if (m_has_frame && !(m_hidden_layers & LayerCameraFrame)) {
 		/* where the telescope points, and where it would for the selection */
 		if (m_has_selection) {
@@ -1120,6 +1048,8 @@ void SkyMapView::paintEvent(QPaintEvent *event) {
 		}
 		if (m_has_telescope) {
 			paintFrame(painter, m_telescope_ra, m_telescope_dec, m_frame_width, m_frame_height, m_frame_angle, m_slewing ? SLEWING_COLOR : TELESCOPE_COLOR, Qt::SolidLine);
+			paintFrameHandle(painter, m_slewing ? SLEWING_COLOR : TELESCOPE_COLOR);
+			paintFrameSize(painter, m_slewing ? SLEWING_COLOR : TELESCOPE_COLOR);
 		}
 	}
 	paintTelescope(painter);
@@ -1344,12 +1274,11 @@ QVector<QPointF> SkyMapView::frameOutline(double ra, double dec, double width, d
 	return points;
 }
 
-/* The frame and a short tick out of the middle of its top edge - true if the
-   tick is drawn, its end and direction on the screen are then set. */
-bool SkyMapView::paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style, QPointF *tick_end, QPointF *tick_direction) {
+/* The frame and a short tick out of the middle of its top edge. */
+void SkyMapView::paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style) {
 	const QVector<QPointF> outline = frameOutline(ra, dec, width, height, angle);
 	if (outline.size() < 3) {
-		return false;
+		return;
 	}
 	painter.setBrush(Qt::NoBrush);
 	painter.setPen(QPen(color, 1.5, style));
@@ -1363,16 +1292,126 @@ bool SkyMapView::paintFrame(QPainter &painter, double ra, double dec, double wid
 			direction /= length;
 			painter.setPen(QPen(color, 1.5));
 			painter.drawLine(top, top + direction * 8);
-			if (tick_end) {
-				*tick_end = top + direction * 8;
-			}
-			if (tick_direction) {
-				*tick_direction = direction;
-			}
-			return true;
 		}
 	}
-	return false;
+}
+
+/* The handle that turns the camera frame - on the frame at the telescope,
+   beyond the tick at its top, where the top of the image is. False if that
+   frame is not drawn or is too small on the chart to turn by hand. */
+bool SkyMapView::frameHandle(QPointF &handle, QPointF &top) const {
+	if (!m_has_frame || !m_has_telescope || (m_hidden_layers & LayerCameraFrame)) {
+		return false;
+	}
+	const QVector<QPointF> outline = frameOutline(m_telescope_ra, m_telescope_dec, m_frame_width, m_frame_height, m_frame_angle);
+	if (outline.size() < 3) {
+		return false;
+	}
+	QPointF center, above;
+	if (!project(m_telescope_ra, m_telescope_dec, center) ||
+	    !project(outline.at(outline.size() - 2).x(), outline.at(outline.size() - 2).y(), top) ||
+	    !project(outline.last().x(), outline.last().y(), above)) {
+		return false;
+	}
+	QPointF direction = above - top;
+	const double length = std::hypot(direction.x(), direction.y());
+	if (length < 1e-12 || std::hypot(top.x() - center.x(), top.y() - center.y()) < HANDLE_MIN_FRAME) {
+		return false;
+	}
+	handle = top + direction / length * HANDLE_DISTANCE;
+	return rect().contains(handle.toPoint());
+}
+
+bool SkyMapView::overFrameHandle(const QPointF &position) const {
+	QPointF handle, top;
+	return frameHandle(handle, top) && std::hypot(position.x() - handle.x(), position.y() - handle.y()) <= HANDLE_REACH;
+}
+
+/* The position angle of a point of the chart seen from the telescope, in
+   degrees east of north. */
+bool SkyMapView::telescopePositionAngle(const QPointF &position, double &angle) const {
+	double ra, dec;
+	if (!m_has_telescope || !unproject(position, ra, dec)) {
+		return false;
+	}
+	const double d_ra = (ra - m_telescope_ra) * 15 * DEG;
+	const double dec0 = m_telescope_dec * DEG, dec1 = dec * DEG;
+	const double east = std::sin(d_ra) * std::cos(dec1);
+	const double north = std::cos(dec0) * std::sin(dec1) - std::sin(dec0) * std::cos(dec1) * std::cos(d_ra);
+	if (std::hypot(east, north) < 1e-9) {
+		return false;
+	}
+	angle = std::atan2(east, north) / DEG;
+	return true;
+}
+
+/* A knob on a stalk out of the tick at the top of the frame. */
+void SkyMapView::paintFrameHandle(QPainter &painter, const QColor &color) {
+	QPointF handle, top;
+	if (!frameHandle(handle, top)) {
+		return;
+	}
+	const QPointF direction = (handle - top) / HANDLE_DISTANCE;
+	painter.setPen(QPen(color, 1.5));
+	painter.drawLine(top, handle - direction * HANDLE_RADIUS);
+	painter.setBrush(m_over_handle || m_turning ? color : INFO_BACKGROUND_COLOR);
+	painter.drawEllipse(handle, HANDLE_RADIUS, HANDLE_RADIUS);
+	painter.setBrush(Qt::NoBrush);
+}
+
+/* The size of the camera frame along the edge of the frame at the telescope
+   across from the handle - the bottom of the image - just outside of it. It
+   turns with the frame and flips over as it turns upside down, so it always
+   reads upright. Not drawn while the frame is too small on the chart to tell
+   it from the telescope marker. */
+void SkyMapView::paintFrameSize(QPainter &painter, const QColor &color) {
+	const double half_width = std::tan(m_frame_width / 2 * DEG), half_height = std::tan(m_frame_height / 2 * DEG);
+	/* the top of the image in the plane as in frameOutline() */
+	const double angle = (m_frame_angle + 180) * DEG;
+	const double up_x = std::sin(angle), up_y = std::cos(angle);
+	const double sin_dec0 = std::sin(m_telescope_dec * DEG), cos_dec0 = std::cos(m_telescope_dec * DEG);
+	double edge_ra, edge_dec, out_ra, out_dec;
+	tangent_to_sky(m_telescope_ra, sin_dec0, cos_dec0, -up_x * half_height, -up_y * half_height, edge_ra, edge_dec);
+	tangent_to_sky(m_telescope_ra, sin_dec0, cos_dec0, -up_x * half_height * 1.05, -up_y * half_height * 1.05, out_ra, out_dec);
+	QPointF center, edge, beyond;
+	if (!project(m_telescope_ra, m_telescope_dec, center) || !project(edge_ra, edge_dec, edge) || !project(out_ra, out_dec, beyond)) {
+		return;
+	}
+	const double height_pixels = 2 * std::hypot(edge.x() - center.x(), edge.y() - center.y());
+	if (std::max(height_pixels, height_pixels * half_width / half_height) < SIZE_MIN_FRAME) {
+		return;
+	}
+	QPointF out = beyond - edge;
+	const double length = std::hypot(out.x(), out.y());
+	if (length < 1e-12) {
+		return;
+	}
+	out /= length;
+	/* along the edge, turned no more than a quarter either way */
+	double rotation = std::atan2(out.x(), -out.y()) / DEG;
+	if (rotation > 90) {
+		rotation -= 180;
+	} else if (rotation <= -90) {
+		rotation += 180;
+	}
+	const QString text = frame_size_text(m_frame_width, m_frame_height);
+	painter.setFont(font());
+	const QRectF text_box = QFontMetricsF(painter.font()).boundingRect(text);
+	const QPointF position = edge + out * (4 + text_box.height() / 2);
+	if (!QRectF(rect()).adjusted(-text_box.width(), -text_box.width(), text_box.width(), text_box.width()).contains(position)) {
+		return;
+	}
+	const QRectF box(-text_box.width() / 2, -text_box.height() / 2, text_box.width(), text_box.height());
+	painter.save();
+	painter.translate(position);
+	painter.rotate(rotation);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(INFO_BACKGROUND_COLOR);
+	painter.drawRoundedRect(box.adjusted(-3, -1, 3, 1), 3, 3);
+	painter.setBrush(Qt::NoBrush);
+	painter.setPen(color);
+	painter.drawText(box, Qt::AlignCenter, text);
+	painter.restore();
 }
 
 /* An image laid on the chart where its plate solution puts it. The image is
@@ -1476,48 +1515,6 @@ void SkyMapView::paintImage(QPainter &painter, const QImage &image, double ra, d
 	painter.setOpacity(m_image_opacity);
 	painter.drawImage(area.topLeft(), layer);
 	painter.restore();
-}
-
-/* The reference frame, labeled with its name beyond the tick at its top. */
-void SkyMapView::paintReferenceFrame(QPainter &painter) {
-	QPointF tick_end, direction;
-	if (!paintFrame(painter, m_reference_ra, m_reference_dec, m_reference_width, m_reference_height, m_reference_angle, REFERENCE_COLOR, Qt::SolidLine, &tick_end, &direction)) {
-		return;
-	}
-	const QString text = m_reference_name.isEmpty() ? QString("Reference") : m_reference_name;
-	const QFontMetricsF metrics(painter.font());
-	QRectF box = metrics.boundingRect(text);
-	/* the box beyond the tick, as far along it as half its extent that way */
-	const double reach = std::abs(direction.x()) * box.width() / 2 + std::abs(direction.y()) * box.height() / 2 + 3;
-	const QPointF center = tick_end + direction * reach;
-	box.moveCenter(center);
-	if (!rect().intersects(box.toAlignedRect())) {
-		return;
-	}
-	painter.setPen(Qt::NoPen);
-	painter.setBrush(INFO_BACKGROUND_COLOR);
-	painter.drawRoundedRect(box.adjusted(-3, -1, 3, 1), 3, 3);
-	painter.setBrush(Qt::NoBrush);
-	painter.setPen(REFERENCE_COLOR);
-	painter.drawText(box, Qt::AlignCenter, text);
-	m_label_rects.append(box.adjusted(-3, -1, 3, 1));
-}
-
-/* A position inside the reference frame as it is drawn. */
-bool SkyMapView::insideReferenceFrame(const QPointF &position) const {
-	if (!m_has_reference || (m_hidden_layers & LayerReferenceFrame)) {
-		return false;
-	}
-	const QVector<QPointF> outline = frameOutline(m_reference_ra, m_reference_dec, m_reference_width, m_reference_height, m_reference_angle);
-	QPolygonF polygon;
-	for (int i = 0; i < outline.size() - 2; i++) {
-		QPointF point;
-		if (!project(outline.at(i).x(), outline.at(i).y(), point)) {
-			return false;
-		}
-		polygon.append(point);
-	}
-	return polygon.size() >= 3 && polygon.containsPoint(position, Qt::OddEvenFill);
 }
 
 /* How a deep sky object fits the camera frame, for the info box. */
@@ -1854,20 +1851,9 @@ void SkyMapView::paintInfo(QPainter &painter, double lst) {
 	/* the selected object - top right */
 	if (m_has_selection) {
 		QVector<InfoLine> lines;
-		static const char *type_names[] = { "Star", "Deep sky object", "Solar system", "Point of the sky", "Reference frame" };
+		static const char *type_names[] = { "Star", "Deep sky object", "Solar system", "Point of the sky" };
 		lines.append(InfoLine{ m_selection.type == ObjectPosition ? QString(type_names[ObjectPosition]) : m_selection.name, INFO_TEXT_COLOR, true });
-		QString type;
-		if (m_selection.type == ObjectReference) {
-			if (!m_selection.label.isEmpty()) {
-				lines.append(InfoLine{ m_selection.label, INFO_DIM_COLOR, false });
-			}
-			lines.append(InfoLine{
-				QString("%1 %2 %3, angle %4%5").arg(format_size(m_reference_width)).arg(QChar(0x00D7)).arg(format_size(m_reference_height)).arg(m_reference_angle, 0, 'f', 1).arg(DEGREE_SIGN),
-				REFERENCE_COLOR, false
-			});
-		} else if (m_selection.type != ObjectPosition) {
-			type = m_selection.kind.isEmpty() ? QString(type_names[m_selection.type]) : m_selection.kind;
-		}
+		QString type = m_selection.type == ObjectPosition ? QString() : (m_selection.kind.isEmpty() ? QString(type_names[m_selection.type]) : m_selection.kind);
 		if (m_selection.mag < 90) {
 			type += QString(", mag %1").arg(m_selection.mag, 0, 'f', 1);
 		}
@@ -1983,11 +1969,6 @@ bool SkyMapView::findObject(const QPointF &position, SkyObject &object) const {
 	for (const SkyObject &candidate : m_stars) {
 		test(candidate);
 	}
-	/* inside the reference frame, away from any marker */
-	if (!found && insideReferenceFrame(position)) {
-		object = referenceObject();
-		found = true;
-	}
 	return found;
 }
 
@@ -2033,8 +2014,41 @@ void SkyMapView::hideEvent(QHideEvent *event) {
 	m_timer->stop();
 }
 
+bool SkyMapView::event(QEvent *event) {
+	if (event->type() == QEvent::ToolTip) {
+		const QHelpEvent *help = static_cast<QHelpEvent *>(event);
+		updateProjection();
+		QPointF handle, top;
+		if (frameHandle(handle, top) && std::hypot(help->pos().x() - handle.x(), help->pos().y() - handle.y()) <= HANDLE_REACH) {
+			const QRect area = QRectF(handle - QPointF(HANDLE_REACH, HANDLE_REACH), handle + QPointF(HANDLE_REACH, HANDLE_REACH)).toAlignedRect();
+			QToolTip::showText(help->globalPos(), "Drag to turn the camera frame", this, area);
+		} else if (!m_help_shown && !toolTip().isEmpty() && !m_toolbar->geometry().contains(help->pos())) {
+			/* once each time the pointer comes over the chart, gone as it moves
+			   on - it would hide the chart */
+			m_help_shown = true;
+			QToolTip::showText(help->globalPos(), toolTip(), this, QRect(help->pos() - QPoint(8, 8), QSize(16, 16)));
+		} else {
+			QToolTip::hideText();
+		}
+		return true;
+	}
+	return QWidget::event(event);
+}
+
 void SkyMapView::mousePressEvent(QMouseEvent *event) {
 	if (event->button() == Qt::LeftButton) {
+		updateProjection();
+		double angle;
+		if (overFrameHandle(event->pos()) && telescopePositionAngle(event->pos(), angle)) {
+			/* the handle is at the top of the image, 180° from the angle */
+			m_turning = true;
+			m_turn_offset = angle - (m_frame_angle + 180);
+			QToolTip::hideText();
+			setCursor(Qt::ClosedHandCursor);
+			update();
+			event->accept();
+			return;
+		}
 		m_pressed = true;
 		m_dragging = false;
 		m_press_position = m_last_position = event->pos();
@@ -2045,6 +2059,28 @@ void SkyMapView::mousePressEvent(QMouseEvent *event) {
 void SkyMapView::mouseMoveEvent(QMouseEvent *event) {
 	m_mouse_position = event->pos();
 	m_mouse_inside = true;
+	if (m_turning) {
+		updateProjection();
+		double angle;
+		if ((event->buttons() & Qt::LeftButton) && telescopePositionAngle(event->pos(), angle)) {
+			const double before = m_frame_angle;
+			setCameraFrameAngle(angle - m_turn_offset - 180);
+			if (m_frame_angle != before) {
+				emit cameraFrameAngleChanged(m_frame_angle);
+			}
+		}
+		event->accept();
+		update();
+		return;
+	}
+	if (!m_pressed) {
+		updateProjection();
+		const bool over = overFrameHandle(event->pos());
+		if (over != m_over_handle) {
+			m_over_handle = over;
+			setCursor(over ? Qt::OpenHandCursor : Qt::CrossCursor);
+		}
+	}
 	if (m_pressed && (event->buttons() & Qt::LeftButton)) {
 		if (!m_dragging && (event->pos() - m_press_position).manhattanLength() > 4) {
 			m_dragging = true;
@@ -2070,6 +2106,15 @@ void SkyMapView::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void SkyMapView::mouseReleaseEvent(QMouseEvent *event) {
+	if (event->button() == Qt::LeftButton && m_turning) {
+		m_turning = false;
+		updateProjection();
+		m_over_handle = overFrameHandle(event->pos());
+		setCursor(m_over_handle ? Qt::OpenHandCursor : Qt::CrossCursor);
+		update();
+		event->accept();
+		return;
+	}
 	if (event->button() == Qt::LeftButton && m_pressed) {
 		m_pressed = false;
 		if (m_dragging) {
@@ -2092,6 +2137,10 @@ void SkyMapView::mouseReleaseEvent(QMouseEvent *event) {
 void SkyMapView::mouseDoubleClickEvent(QMouseEvent *event) {
 	if (event->button() == Qt::LeftButton) {
 		updateProjection();
+		if (overFrameHandle(event->pos())) {
+			event->accept();
+			return;
+		}
 		double ra, dec;
 		if (unproject(event->pos(), ra, dec)) {
 			centerOn(ra, dec);
@@ -2128,11 +2177,10 @@ void SkyMapView::contextMenuEvent(QContextMenuEvent *event) {
 		horizontal(object.ra, object.dec, localSiderealTime(), alt, az);
 		below_horizon = alt < 0;
 	}
-	const bool reference = object.type == ObjectReference;
-	const QString short_name = object.type == ObjectPosition ? QString("this point") : reference ? QString("the reference frame") : (object.label.isEmpty() ? object.name : object.label);
+	const QString short_name = object.type == ObjectPosition ? QString("this point") : (object.label.isEmpty() ? object.name : object.label);
 
 	QMenu menu(this);
-	QAction *title_action = menu.addAction(reference && !object.label.isEmpty() ? QString("%1 - %2").arg(object.name, object.label) : object.name);
+	QAction *title_action = menu.addAction(object.name);
 	title_action->setEnabled(false);
 	menu.addSeparator();
 	QAction *goto_action = menu.addAction(below_horizon ? QString("Goto %1 (below the horizon)").arg(short_name) : QString("Goto %1").arg(short_name));
@@ -2140,8 +2188,8 @@ void SkyMapView::contextMenuEvent(QContextMenuEvent *event) {
 	goto_action->setEnabled(!below_horizon);
 	menu.addSeparator();
 	QAction *frame_action = menu.addAction(object.type == ObjectPosition ? QString("Frame this point") : QString("Frame %1").arg(short_name));
-	frame_action->setEnabled(m_has_frame || reference);
-	if (!m_has_frame && !reference) {
+	frame_action->setEnabled(m_has_frame);
+	if (!m_has_frame) {
 		frame_action->setText(frame_action->text() + " (camera frame unknown)");
 	}
 	QAction *center_action = menu.addAction("Center here");
@@ -2152,17 +2200,9 @@ void SkyMapView::contextMenuEvent(QContextMenuEvent *event) {
 
 	QAction *chosen = menu.exec(event->globalPos());
 	if (chosen == goto_action) {
-		if (reference) {
-			emit referenceGotoRequested();
-		} else {
-			emit gotoRequested(object.name, object.ra, object.dec);
-		}
+		emit gotoRequested(object.name, object.ra, object.dec);
 	} else if (chosen == frame_action) {
-		if (reference) {
-			zoomToReferenceFrame();
-		} else {
-			zoomToFrame(object.ra, object.dec);
-		}
+		zoomToFrame(object.ra, object.dec);
 	} else if (chosen == center_action) {
 		centerOn(object.ra, object.dec);
 	} else if (chosen == telescope_action) {
@@ -2217,6 +2257,11 @@ void SkyMapView::keyPressEvent(QKeyEvent *event) {
 void SkyMapView::leaveEvent(QEvent *event) {
 	QWidget::leaveEvent(event);
 	m_mouse_inside = false;
+	m_help_shown = false;
+	if (m_over_handle && !m_turning) {
+		m_over_handle = false;
+		setCursor(Qt::CrossCursor);
+	}
 	update();
 }
 

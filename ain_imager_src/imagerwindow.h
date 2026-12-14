@@ -280,13 +280,8 @@ signals:
 	   agent, and from the last plate solve with its angle - zero clears */
 	void set_sky_map_lens_frame(double width, double height);
 	void set_sky_map_solved_frame(double width, double height, double angle);
-	/* a plate solve of a camera frame ended - the center in J2000, and the
-	   rotator position if there is a rotator - and the solve of a reference
-	   image, see on_sky_map_reference_load() */
-	void sky_map_camera_solved(double ra, double dec, double width, double height, double angle, int parity, bool has_rotator, double rotator_position);
-	void sky_map_reference_solved(bool solved, double ra, double dec, double width, double height, double angle, int parity);
 	/* a plate solve of an image ended, SKY_MAP_SOLVE_IMAGER, _GUIDER or _FILE
-	   - its image is laid on the sky map */
+	   - its image is laid on the sky map, the center in J2000 */
 	void sky_map_image_solved(int source, double ra, double dec, double width, double height, double angle, int parity);
 
 	void set_combobox_current_text(QComboBox *combobox, const QString &item);
@@ -561,15 +556,7 @@ public slots:
 	void on_sky_map_object_selected(const QString &name, double ra, double dec);
 	void on_sky_map_goto(const QString &name, double ra, double dec);
 	void on_sky_map_layers_changed();
-	void on_sky_map_status_changed(const QString &status);
 	void on_sky_map_frame_angle_changed(double angle);
-	void on_sky_map_reference_load();
-	void on_sky_map_reference_goto();
-	void on_sky_map_reference_check();
-	void on_sky_map_reference_clear();
-	void on_sky_map_reference_rotate();
-	void on_sky_map_camera_solved(double ra, double dec, double width, double height, double angle, int parity, bool has_rotator, double rotator_position);
-	void on_sky_map_reference_solved(bool solved, double ra, double dec, double width, double height, double angle, int parity);
 	void on_sky_map_image_solved(int source, double ra, double dec, double width, double height, double angle, int parity);
 	void on_sky_map_image_opacity_changed(int percent);
 
@@ -1213,14 +1200,13 @@ private:
 	QTabWidget *m_telescope_tabbar = nullptr;
 	SkyMapView *m_sky_map_view = nullptr;
 	QWidget *m_sky_map_tab = nullptr;
-	QLabel *m_sky_map_status_label = nullptr;
 	QCheckBox *m_sky_map_constellation_lines_cbox;
 	QCheckBox *m_sky_map_constellation_names_cbox;
 	QCheckBox *m_sky_map_grid_cbox;
 	QCheckBox *m_sky_map_deep_sky_cbox;
 	QCheckBox *m_sky_map_labels_cbox;
 	QCheckBox *m_sky_map_ground_cbox;
-	QCheckBox *m_sky_map_frame_cbox;
+	QCheckBox *m_sky_map_frame_cbox = nullptr;
 	QLabel *m_sky_map_frame_label = nullptr;
 	QDoubleSpinBox *m_sky_map_frame_angle = nullptr;
 	double m_sky_map_lens_frame_width = 0;    /* degrees, CCD_LENS_FOV */
@@ -1228,50 +1214,13 @@ private:
 	double m_sky_map_solved_frame_width = 0;  /* degrees, the last plate solve */
 	double m_sky_map_solved_frame_height = 0;
 
-	/* The reference frame - an image taken before, to frame the camera the
-	   same way - and the plate solves of the camera frames to compare with it,
-	   centers in J2000, angles as the solvers report them. */
-	struct SkyMapFrame {
-		bool valid = false;
-		double ra = 0;      /* hours */
-		double dec = 0;     /* degrees */
-		double width = 0;   /* degrees */
-		double height = 0;
-		double angle = 0;   /* degrees east of north */
-		int parity = 0;     /* 1 or -1, 0 if unknown */
-		bool has_rotator = false;
-		double rotator_position = 0;  /* degrees, at the solve */
-	};
-	SkyMapFrame m_sky_map_reference;
-	QString m_sky_map_reference_name;    /* the file name */
-	QString m_sky_map_reference_origin;  /* where the frame came from, for the label */
-	QString m_sky_map_reference_pending; /* the path of the image being solved */
-	QString m_sky_map_reference_path;    /* the image, laid on the map in the frame */
-	SkyMapFrame m_sky_map_last_solve;
-	SkyMapFrame m_sky_map_previous_solve;
-	QString m_sky_map_rotator_note;      /* after a rotator move, until the next solve */
-	QCheckBox *m_sky_map_reference_cbox;
-	QLabel *m_sky_map_reference_label = nullptr;
-	QLabel *m_sky_map_reference_match_label = nullptr;
-	QPushButton *m_sky_map_reference_load_button = nullptr;
-	QPushButton *m_sky_map_reference_clear_button = nullptr;
-	QPushButton *m_sky_map_reference_goto_button = nullptr;
-	QPushButton *m_sky_map_reference_check_button = nullptr;
-	QPushButton *m_sky_map_reference_rotate_button = nullptr;
-	double m_sky_map_rotator_target = 0;
-
-	/* The images laid on the map - that of the last plate solve and that of
-	   the reference frame. They are loaded and scaled down in another thread,
-	   the generations tell which load is the last one. */
+	/* The image of the last plate solve laid on the map. It is loaded and
+	   scaled down in another thread, the generation tells which load is the
+	   last one. */
 	QCheckBox *m_sky_map_solved_image_cbox;
-	QCheckBox *m_sky_map_reference_image_cbox;
 	QSlider *m_sky_map_image_opacity = nullptr;
-	QLabel *m_sky_map_image_label = nullptr;
-	QString m_sky_map_solved_image_note;     /* what the image on the map is */
-	QString m_sky_map_reference_image_note;  /* why the reference image is not on it */
 	QString m_sky_map_solve_file;            /* the file uploaded to the solver */
 	int m_sky_map_solved_image_generation = 0;
-	int m_sky_map_reference_image_generation = 0;
 
 	/* What a plate solve Ain started is of - set when it starts, taken by the
 	   WCS handler when it ends, the solver reports an intermediate OK before. */
@@ -1279,8 +1228,7 @@ private:
 		SKY_MAP_SOLVE_UNKNOWN = 0,
 		SKY_MAP_SOLVE_IMAGER,
 		SKY_MAP_SOLVE_GUIDER,
-		SKY_MAP_SOLVE_FILE,
-		SKY_MAP_SOLVE_REFERENCE
+		SKY_MAP_SOLVE_FILE
 	};
 	std::atomic<int> m_sky_map_solve_source{SKY_MAP_SOLVE_UNKNOWN};
 
@@ -1509,13 +1457,7 @@ private:
 	void update_sky_map_server();
 	void load_sky_map_catalog();
 	void update_sky_map_frame();
-	void set_sky_map_reference(const QString &name, const QString &path, const QString &origin, double ra, double dec, double width, double height, double angle, int parity);
-	void save_sky_map_reference() const;
-	void load_sky_map_reference();
-	void update_sky_map_reference();
-	void trigger_sky_map_reference_check();
-	void load_sky_map_reference_image();
-	void update_sky_map_image_label();
+	static int sky_map_image_opacity();
 
 	void change_rotator_position_property(const char *agent) const;
 	void change_rotator_sync_property(const char *agent) const;

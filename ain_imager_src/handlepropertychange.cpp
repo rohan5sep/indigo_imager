@@ -23,7 +23,6 @@
 #include "conf.h"
 #include "widget_state.h"
 #include <balancebar.h>
-#include "fits_wcs.h"
 #include <QStringList>
 #include <SequenceItemModel.h>
 
@@ -631,6 +630,40 @@ void update_mount_gps_status(ImagerWindow *w, indigo_property *property) {
 	}
 }
 
+/* Precess ra (hours) and dec (degrees) from one equinox to another, 0 being
+   the equinox of now - the precession of indigo_precess(), which the INDIGO
+   client library leaves out. */
+static void sky_map_precess(double from_equinox, double to_equinox, double *ra, double *dec) {
+	const double PI = 3.14159265358979323846;
+	const double DEG = PI / 180.0;
+	/* the equinox of now, as indigo_jnow() */
+	const double now = 2000.0 + ((double)time(nullptr) / 86400.0 + 2440587.5 - 2451545.0) / 365.25;
+	const double eq0 = from_equinox == 0 ? now : from_equinox;
+	const double eq1 = to_equinox == 0 ? now : to_equinox;
+	if (eq0 == eq1) {
+		return;
+	}
+	const double a0 = *ra * 15 * DEG, d0 = *dec * DEG;
+	const double x0 = cos(d0) * cos(a0), y0 = cos(d0) * sin(a0), z0 = sin(d0);
+	const double st = (eq0 - 2000.0) * 0.001;
+	const double t = (eq1 - eq0) * 0.001;
+	const double sec = DEG / 3600.0;
+	const double a = sec * t * (23062.181 + st * (139.656 + 0.0139 * st) + t * (30.188 - 0.344 * st + 17.998 * t));
+	const double b = sec * t * t * (79.280 + 0.410 * st + 0.205 * t) + a;
+	const double c = sec * t * (20043.109 - st * (85.33 + 0.217 * st) + t * (-42.665 - 0.217 * st - 41.833 * t));
+	const double sin_a = sin(a), sin_b = sin(b), sin_c = sin(c);
+	const double cos_a = cos(a), cos_b = cos(b), cos_c = cos(c);
+	const double x1 = (cos_a * cos_b * cos_c - sin_a * sin_b) * x0 + (-sin_a * cos_b * cos_c - cos_a * sin_b) * y0 + (-sin_c * cos_b) * z0;
+	const double y1 = (cos_a * cos_c * sin_b + sin_a * cos_b) * x0 + (-sin_a * cos_c * sin_b + cos_a * cos_b) * y0 + (-sin_b * sin_c) * z0;
+	const double z1 = (cos_a * sin_c) * x0 + (-sin_a * sin_c) * y0 + cos_c * z0;
+	double a1 = atan2(y1, x1);
+	if (a1 < 0) {
+		a1 += 2 * PI;
+	}
+	*ra = a1 / DEG / 15;
+	*dec = asin(z1 > 1 ? 1 : z1 < -1 ? -1 : z1) / DEG;
+}
+
 void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 	indigo_debug("change %s", property->name);
 	double ra = 0;
@@ -677,7 +710,7 @@ void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 	/* the sky map is in J2000, the solvers report the epoch of the hints */
 	double ra_j2000 = ra, dec_j2000 = dec;
 	if (epoch != 2000) {
-		fits_wcs_precess(epoch, 2000, &ra_j2000, &dec_j2000);
+		sky_map_precess(epoch, 2000, &ra_j2000, &dec_j2000);
 	}
 	bool update_pa_buttons = true;
 	indigo_property *sp = properties.get(property->device, AGENT_START_PROCESS_PROPERTY_NAME);
@@ -746,32 +779,13 @@ void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_IMAGER || solve_source == ImagerWindow::SKY_MAP_SOLVE_GUIDER || solve_source == ImagerWindow::SKY_MAP_SOLVE_FILE) {
 					w->sky_map_image_solved(solve_source, ra_j2000, dec_j2000, width, height, angle, parity);
 				}
-				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_REFERENCE) {
-					w->sky_map_reference_solved(true, ra_j2000, dec_j2000, width, height, angle, parity);
-				} else if (solve_source != ImagerWindow::SKY_MAP_SOLVE_GUIDER) {
+				if (solve_source != ImagerWindow::SKY_MAP_SOLVE_GUIDER) {
 					/* a guider image tells nothing of the imager camera frame */
 					w->set_sky_map_solved_frame(width, height, angle);
-				}
-				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_IMAGER) {
-					bool has_rotator = false;
-					double rotator_position = 0;
-					indigo_property *rotator = properties.get(selected_mount_agent, ROTATOR_POSITION_PROPERTY_NAME);
-					if (rotator) {
-						for (int i = 0; i < rotator->count; i++) {
-							if (client_match_item(&rotator->items[i], ROTATOR_POSITION_ITEM_NAME)) {
-								has_rotator = true;
-								rotator_position = rotator->items[i].number.value;
-							}
-						}
-					}
-					w->sky_map_camera_solved(ra_j2000, dec_j2000, width, height, angle, parity, has_rotator, rotator_position);
 				}
 			} else {
 				w->set_text(w->m_solver_status_label1, "<img src=\":resource/led-grey.png\"> Idle");
 				w->set_text(w->m_solver_status_label2, "<img src=\":resource/led-grey.png\"> Idle");
-				if (solve_source == ImagerWindow::SKY_MAP_SOLVE_REFERENCE) {
-					w->sky_map_reference_solved(false, 0, 0, 0, 0, 0, 0);
-				}
 			}
 		} else if (wcs_state == INDIGO_SOLVER_STATE_GOTO) {
 			w->set_text(w->m_solver_status_label1, "<img src=\":resource/led-orange.png\"> Slewing telescope");
@@ -784,9 +798,6 @@ void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 		w->m_solve_button->setIcon(QIcon(":resource/play.png"));
 	} else if (property->state == INDIGO_ALERT_STATE) {
 		w->m_last_solver_source = "";
-		if (solve_source == ImagerWindow::SKY_MAP_SOLVE_REFERENCE) {
-			w->sky_map_reference_solved(false, 0, 0, 0, 0, 0, 0);
-		}
 		w->set_enabled(w->m_mount_solve_and_center_button, true);
 		w->set_enabled(w->m_mount_solve_and_sync_button, true);
 		w->set_enabled(w->m_mount_precise_goto_button, true);
@@ -5565,9 +5576,7 @@ void ImagerWindow::property_delete(indigo_property* property, char *message) {
 	if (client_match_device_property(property, selected_solver_agent, AGENT_PLATESOLVER_WCS_PROPERTY_NAME) ||
 	    client_match_device_no_property(property, selected_solver_agent)) {
 		set_sky_map_solved_frame(0, 0, 0);
-		if (m_sky_map_solve_source.exchange(SKY_MAP_SOLVE_UNKNOWN) == SKY_MAP_SOLVE_REFERENCE) {
-			sky_map_reference_solved(false, 0, 0, 0, 0, 0, 0);
-		}
+		m_sky_map_solve_source = SKY_MAP_SOLVE_UNKNOWN;
 		set_text(m_solver_ra_solution, "");
 		set_widget_state(m_solver_ra_solution, INDIGO_IDLE_STATE);
 		set_text(m_solver_dec_solution, "");

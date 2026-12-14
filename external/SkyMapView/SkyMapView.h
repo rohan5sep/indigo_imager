@@ -53,11 +53,9 @@ class QPainter;
  * For framing, deep sky objects of known size are outlined at their size and
  * orientation once the zoom makes them bigger than their marker, and the
  * camera frame - the field of view of the camera, see setCameraFrame() - is
- * drawn at the telescope and at the selected object. The frame of an image
- * taken before, see setReferenceFrame(), is drawn where it was, to frame the
- * camera the same way again. The image of the last plate solve, see
- * setSolvedImage(), and that of the reference frame are laid on the chart
- * where they were taken.
+ * drawn at the telescope and at the selected object. The image of the last
+ * plate solve, see setSolvedImage(), is laid on the chart where it was
+ * taken.
  *
  * Right ascension is in hours, declination, latitude and longitude are in
  * degrees. Like DomeView the widget is plain Qt - it does not depend on the
@@ -71,8 +69,7 @@ public:
 		ObjectStar = 0,
 		ObjectDeepSky,
 		ObjectSolarSystem,
-		ObjectPosition,  /**< a point of the sky, not a catalog object */
-		ObjectReference  /**< the reference frame, see setReferenceFrame() */
+		ObjectPosition   /**< a point of the sky, not a catalog object */
 	};
 
 	/** The layers that can be hidden, the bits of setHiddenLayers(). Zero -
@@ -85,9 +82,7 @@ public:
 		LayerLabels = 0x10,
 		LayerGround = 0x20,
 		LayerCameraFrame = 0x40,
-		LayerReferenceFrame = 0x80,
-		LayerSolvedImage = 0x100,
-		LayerReferenceImage = 0x200
+		LayerSolvedImage = 0x80
 	};
 
 	struct SkyObject {
@@ -169,27 +164,13 @@ public:
 	void zoomToFrame(double ra, double dec);
 
 	// ------------------------------------------------------------------
-	// Reference frame
-	// ------------------------------------------------------------------
-
-	/** The frame of an image taken before, to frame the camera the same way:
-	 *  its center, its size in degrees and its angle as setCameraFrameAngle()
-	 *  takes it. The name - e.g. the file name - labels it. */
-	void setReferenceFrame(const QString &name, double ra, double dec, double width, double height, double angle);
-	void clearReferenceFrame();
-	bool hasReferenceFrame() const { return m_has_reference; }
-
-	/** Center on the reference frame and zoom in so it fills the view. */
-	void zoomToReferenceFrame();
-
-	// ------------------------------------------------------------------
 	// Images
 	// ------------------------------------------------------------------
 
 	/** An image laid on the chart where it was taken - the image of the last
 	 *  plate solve. It is as it is shown, its first row at the top, and its
-	 *  plate solution is the center, the size in degrees and the angle as
-	 *  setReferenceFrame() takes them, with the parity as the INDIGO solvers
+	 *  plate solution is the center, the size in degrees, the angle as
+	 *  setCameraFrameAngle() takes it and the parity as the INDIGO solvers
 	 *  report it: 1 if the columns of the image count up toward the position
 	 *  angle of its top + 90°, -1 if toward the top - 90°. The image is scaled
 	 *  down to chartImage(). */
@@ -197,19 +178,13 @@ public:
 	void clearSolvedImage();
 	bool hasSolvedImage() const { return !m_solved_image.isNull(); }
 
-	/** The image of the reference frame, laid on the chart in it - the parity
-	 *  as setSolvedImage() takes it. clearReferenceFrame() clears it too. */
-	void setReferenceImage(const QImage &image, int parity);
-	void clearReferenceImage();
-	bool hasReferenceImage() const { return !m_reference_image.isNull(); }
-
-	/** How opaque the images are, from 0 to 1. */
+	/** How opaque the image is, from 0 to 1. */
 	void setImageOpacity(double opacity);
 	double imageOpacity() const { return m_image_opacity; }
 
 	/** An image the way the chart keeps it - at most 2048 pixels across, in
-	 *  a format quick to draw. setSolvedImage() and setReferenceImage() make
-	 *  it, for a large image it can be made before in another thread. */
+	 *  a format quick to draw. setSolvedImage() makes it, for a large image it
+	 *  can be made before in another thread. */
 	static QImage chartImage(const QImage &image);
 
 	// ------------------------------------------------------------------
@@ -244,12 +219,14 @@ signals:
 	void objectSelected(const QString &name, double ra, double dec);
 	/** Goto was picked from the context menu. */
 	void gotoRequested(const QString &name, double ra, double dec);
-	/** Goto to the reference frame was picked from the context menu. */
-	void referenceGotoRequested();
 	/** The loading state changed, the text is suitable for a status line. */
 	void statusChanged(const QString &status);
+	/** The camera frame was turned with the handle on it, the angle as
+	 *  setCameraFrameAngle() takes it. */
+	void cameraFrameAngleChanged(double angle);
 
 protected:
+	bool event(QEvent *event) override;
 	void paintEvent(QPaintEvent *event) override;
 	void resizeEvent(QResizeEvent *event) override;
 	void showEvent(QShowEvent *event) override;
@@ -334,11 +311,13 @@ private:
 	bool localAxes(double ra, double dec, const QPointF &point, QPointF &north, QPointF &east) const;
 	bool deepSkyOutline(const SkyObject &object, const QPointF &point, QPointF &major, QPointF &minor) const;
 	QVector<QPointF> frameOutline(double ra, double dec, double width, double height, double angle) const;
-	bool paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style, QPointF *tick_end = nullptr, QPointF *tick_direction = nullptr);
+	void paintFrame(QPainter &painter, double ra, double dec, double width, double height, double angle, const QColor &color, Qt::PenStyle style);
+	bool frameHandle(QPointF &handle, QPointF &top) const;
+	bool overFrameHandle(const QPointF &position) const;
+	bool telescopePositionAngle(const QPointF &position, double &angle) const;
+	void paintFrameHandle(QPainter &painter, const QColor &color);
+	void paintFrameSize(QPainter &painter, const QColor &color);
 	void paintImage(QPainter &painter, const QImage &image, double ra, double dec, double width, double height, double angle, int parity);
-	void paintReferenceFrame(QPainter &painter);
-	bool insideReferenceFrame(const QPointF &position) const;
-	SkyObject referenceObject() const;
 	void zoomToSize(double ra, double dec, double size);
 	QString frameFit(const SkyObject &object, bool &fits) const;
 
@@ -385,16 +364,6 @@ private:
 	double m_frame_height = 0;  /**< degrees */
 	double m_frame_angle = 0;   /**< degrees east of north */
 
-	bool m_has_reference = false;
-	QString m_reference_name;
-	double m_reference_ra = 0;      /**< hours */
-	double m_reference_dec = 0;     /**< degrees */
-	double m_reference_width = 0;   /**< degrees */
-	double m_reference_height = 0;  /**< degrees */
-	double m_reference_angle = 0;   /**< degrees east of north, as m_frame_angle */
-	QImage m_reference_image;       /**< see chartImage() */
-	int m_reference_parity = 1;
-
 	QImage m_solved_image;          /**< see chartImage() */
 	double m_solved_ra = 0;         /**< hours */
 	double m_solved_dec = 0;        /**< degrees */
@@ -427,6 +396,10 @@ private:
 	bool m_mouse_inside = false;
 	bool m_pressed = false;
 	bool m_dragging = false;
+	bool m_turning = false;      /**< turning the camera frame with its handle */
+	double m_turn_offset = 0;    /**< degrees, where on the handle it was taken */
+	bool m_over_handle = false;
+	bool m_help_shown = false;   /**< the tooltip, once each time the pointer comes over */
 
 	// Ground shading, recomputed only when the view or the sky moves
 	QImage m_ground;

@@ -546,17 +546,24 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 
 	// Sky map - an overlay of the image viewer, shown on the "Sky map" tab of the telescope tab
 	m_sky_map_view = new SkyMapView(m_imager_viewer);
-	m_sky_map_view->setHiddenLayers(conf.sky_map_hidden_layers | (conf.sky_map_hidden_images << 8));
-	m_sky_map_view->setImageOpacity((conf.sky_map_image_opacity == 0 ? 80 : conf.sky_map_image_opacity) / 100.0);
+	m_sky_map_view->setHiddenLayers(conf.sky_map_hidden_layers);
+	m_sky_map_view->setImageOpacity(sky_map_image_opacity() / 100.0);
 	m_sky_map_view->setVisible(false);
-	m_sky_map_status_label->setText(m_sky_map_view->status());
+	m_sky_map_view->setToolTip(
+		"Click a star or an object to set it as the target, right-click it to go to it or to frame it.\n"
+		"Drag to pan, scroll to zoom, double-click to center.\n"
+		"Drag the handle on the red camera frame to turn it."
+	);
 	load_sky_map_catalog();
 	update_sky_map_frame();
-	load_sky_map_reference();
 	connect(m_sky_map_view, &SkyMapView::objectSelected, this, &ImagerWindow::on_sky_map_object_selected);
 	connect(m_sky_map_view, &SkyMapView::gotoRequested, this, &ImagerWindow::on_sky_map_goto);
-	connect(m_sky_map_view, &SkyMapView::referenceGotoRequested, this, &ImagerWindow::on_sky_map_reference_goto);
-	connect(m_sky_map_view, &SkyMapView::statusChanged, this, &ImagerWindow::on_sky_map_status_changed);
+	connect(m_sky_map_view, &SkyMapView::cameraFrameAngleChanged, this, [this](double angle) {
+		/* turned with the handle on the map - as if typed in the box */
+		if (m_sky_map_frame_angle) {
+			m_sky_map_frame_angle->setValue(angle);
+		}
+	});
 
 	// Image guide viewer
 	m_guider_viewer = new ImageViewer(this, false, false);
@@ -672,8 +679,6 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	connect(this, &ImagerWindow::clear_sky_map_location, this, &ImagerWindow::on_clear_sky_map_location);
 	connect(this, &ImagerWindow::set_sky_map_lens_frame, this, &ImagerWindow::on_set_sky_map_lens_frame);
 	connect(this, &ImagerWindow::set_sky_map_solved_frame, this, &ImagerWindow::on_set_sky_map_solved_frame);
-	connect(this, &ImagerWindow::sky_map_camera_solved, this, &ImagerWindow::on_sky_map_camera_solved);
-	connect(this, &ImagerWindow::sky_map_reference_solved, this, &ImagerWindow::on_sky_map_reference_solved);
 	connect(this, &ImagerWindow::sky_map_image_solved, this, &ImagerWindow::on_sky_map_image_solved);
 
 	connect(this, &ImagerWindow::show_widget, this, &ImagerWindow::on_show);

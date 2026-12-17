@@ -103,6 +103,12 @@ public:
 	 *  commas ("M31, Andromeda Galaxy"). mag is 0 or more than 90 if unknown. */
 	static SkyObject deepSkyObject(const QString &id, const QString &names, const QString &kind, double ra, double dec, double mag, double major, double minor, double angle);
 
+	/** A star of a catalog: hip its Hipparcos number (0 if none), name its
+	 *  proper name ("Vega") and designation its Bayer or Flamsteed one
+	 *  ("α Lyrae"), each empty if it has none. ra in hours, dec in degrees,
+	 *  J2000. */
+	static SkyObject starObject(int hip, const QString &name, const QString &designation, double ra, double dec, double mag);
+
 	explicit SkyMapView(QWidget *parent = nullptr);
 
 	// ------------------------------------------------------------------
@@ -124,6 +130,13 @@ public:
 	 *  application - to draw instead of the server's /data/dsos.json, which
 	 *  has no sizes. An empty catalog goes back to the server's. */
 	void setDeepSkyCatalog(const QVector<SkyObject> &objects);
+
+	/** Stars - e.g. the catalog built into the application - to draw
+	 *  instead of those of the server's /data/stars.json, so that the map
+	 *  needs no server for them. The server still gives the Sun, the Moon,
+	 *  the planets and the constellations if it can. An empty catalog goes
+	 *  back to the server's stars. */
+	void setStarCatalog(const QVector<SkyObject> &stars);
 
 	// ------------------------------------------------------------------
 	// Telescope and site - the values of the INDIGO properties
@@ -221,6 +234,9 @@ signals:
 	void gotoRequested(const QString &name, double ra, double dec);
 	/** The loading state changed, the text is suitable for a status line. */
 	void statusChanged(const QString &status);
+	/** Some of the chart could not be loaded from the server - the text
+	 *  says what is missing and why, once until a load succeeds. */
+	void loadFailed(const QString &message);
 	/** The camera frame was turned with the handle on it, the angle as
 	 *  setCameraFrameAngle() takes it. */
 	void cameraFrameAngleChanged(double angle);
@@ -272,6 +288,7 @@ private:
 	// Loading
 	void requestFile(DataFile file);
 	void parseFile(DataFile file, const QJsonObject &root);
+	void reportFailure();
 	void setStatus(const QString &status);
 
 	// View state
@@ -307,6 +324,10 @@ private:
 	bool paintLabel(QPainter &painter, const QPointF &point, double offset, const QString &text, const QColor &color);
 	bool paintText(QPainter &painter, const QPointF &origin, const QString &text, const QColor &color);
 	double deepSkyLimit() const;
+	/** The faintest star drawn at the current zoom. */
+	double starLimit() const;
+	/** The index in m_stars of the first star drawn at the current zoom. */
+	int firstStarShown() const;
 	double objectRadius(const SkyObject &object) const;
 	bool localAxes(double ra, double dec, const QPointF &point, QPointF &north, QPointF &east) const;
 	bool deepSkyOutline(const SkyObject &object, const QPointF &point, QPointF &major, QPointF &minor) const;
@@ -335,9 +356,13 @@ private:
 	int m_generation = 0;
 	int m_pending = 0;
 	bool m_failed = false;
+	int m_failed_files = 0;  /**< bit (1 << DataFile) for each file that failed */
 	QString m_error;
+	QString m_failure_reason;  /**< m_error, shorter for an HTTP error */
+	QString m_reported_failure;  /**< the server and the files of the last loadFailed() */
 
-	QVector<SkyObject> m_stars;
+	QVector<SkyObject> m_stars;  /**< the faint ones first */
+	bool m_star_catalog = false;  /**< m_stars came from setStarCatalog() */
 	QVector<SkyObject> m_deep_sky;
 	bool m_deep_sky_catalog = false;  /**< m_deep_sky came from setDeepSkyCatalog() */
 	QVector<SkyObject> m_solar_system;

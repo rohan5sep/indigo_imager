@@ -558,6 +558,9 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	update_sky_map_frame();
 	connect(m_sky_map_view, &SkyMapView::objectSelected, this, &ImagerWindow::on_sky_map_object_selected);
 	connect(m_sky_map_view, &SkyMapView::gotoRequested, this, &ImagerWindow::on_sky_map_goto);
+	connect(m_sky_map_view, &SkyMapView::loadFailed, this, [this](const QString &message) {
+		window_log(("Sky map: " + message).toUtf8().constData(), INDIGO_BUSY_STATE);
+	});
 	connect(m_sky_map_view, &SkyMapView::cameraFrameAngleChanged, this, [this](double angle) {
 		/* turned with the handle on the map - as if typed in the box */
 		if (m_sky_map_frame_angle) {

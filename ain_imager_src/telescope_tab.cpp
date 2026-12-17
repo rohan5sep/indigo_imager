@@ -1957,27 +1957,33 @@ void ImagerWindow::on_rotator_minus_move() {
 	});
 }
 
-/* Remote devices are named "<device> @ <service>", the service being the name
-   of the server entry. The sky map is loaded from the server of the selected
-   mount agent, or from the first server if that one is not found. */
+/* The planets and the constellations of the sky map come from the web
+   applications of the server of the selected mount agent. The INDIGO client
+   names the devices of a server "<device> @ <service>", the service being
+   the name of its server entry, so that names the server. With no such
+   suffix - no mount agent selected yet - the only server is the one, and
+   with several there is none: the map has its stars anyway. */
 QString ImagerWindow::sky_map_server_url() const {
 	char selected_agent[INDIGO_NAME_SIZE] = {0};
 	get_selected_mount_agent(selected_agent);
 	const char *at = strrchr(selected_agent, '@');
 	const QString service = at ? QString(at + 1).trimmed() : QString();
 	const indigo_server_entry *found = nullptr;
+	const indigo_server_entry *only = nullptr;
+	int count = 0;
 	for (int i = 0; i < INDIGO_MAX_SERVERS; i++) {
 		const indigo_server_entry *server = &indigo_available_servers[i];
 		if (!server->thread_started || server->host[0] == '\0') {
 			continue;
 		}
+		count++;
+		only = server;
 		if (!service.isEmpty() && service == QString(server->name)) {
 			found = server;
-			break;
 		}
-		if (found == nullptr) {
-			found = server;
-		}
+	}
+	if (found == nullptr && service.isEmpty() && count == 1) {
+		found = only;
 	}
 	if (found == nullptr) {
 		return QString();
@@ -2017,9 +2023,13 @@ void ImagerWindow::toggleSkyMapOverlay(bool show) {
 }
 
 /* Selecting an object on the map makes it the target, the same way picking it
-   in the object list does. */
+   in the object list does. The map is J2000 and the target goes to the mount
+   in its epoch, as the mount agent passes it on unchanged. */
 void ImagerWindow::on_sky_map_object_selected(const QString &name, double ra, double dec) {
 	indigo_debug("%s -> %s %f %f\n", __FUNCTION__, name.toUtf8().constData(), ra, dec);
+	if (m_mount_epoch != 2000) {
+		sky_map_precess(2000, m_mount_epoch, &ra, &dec);
+	}
 	set_text(m_mount_ra_input, indigo_dtos(ra, "%d:%02d:%04.1f"));
 	set_text(m_mount_dec_input, indigo_dtos(dec, "%d:%02d:%04.1f"));
 }
@@ -2072,6 +2082,20 @@ void ImagerWindow::on_sky_map_layers_changed() {
 /* The deep sky objects of the catalog built into the application - the one
    of the object tab - have their sizes, the map outlines them. */
 void ImagerWindow::load_sky_map_catalog() {
+	/* the Hipparcos stars of the object list, to magnitude 8 - named
+	   "<designation>, <proper name>, <other names>" or "<designation>" */
+	QVector<SkyMapView::SkyObject> stars;
+	for (indigo_star_entry *star = &indigo_star_data[0]; star->hip; star++) {
+		QString name, designation;
+		if (star->name) {
+			const QStringList names = QString(star->name).split(',');
+			designation = names.value(0).trimmed();
+			name = names.value(1).trimmed();
+		}
+		stars.append(SkyMapView::starObject(star->hip, name, designation, star->ra, star->dec, star->mag));
+	}
+	m_sky_map_view->setStarCatalog(stars);
+
 	QVector<SkyMapView::SkyObject> objects;
 	for (indigo_dso_entry *dso = &indigo_dso_data[0]; dso->id; dso++) {
 		objects.append(SkyMapView::deepSkyObject(

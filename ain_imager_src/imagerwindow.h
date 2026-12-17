@@ -87,6 +87,10 @@ class BalanceBar;
 #include "qconfigdialog.h"
 #include <IndigoSequence.h>
 
+/* Precess ra (hours) and dec (degrees) from one equinox to another, 0 being
+   the equinox of now - as MOUNT_EPOCH has it. */
+void sky_map_precess(double from_equinox, double to_equinox, double *ra, double *dec);
+
 class ImagerWindow : public QMainWindow {
 	Q_OBJECT
 public:
@@ -195,6 +199,8 @@ private:
 	friend void update_gp_model_state(ImagerWindow *w, indigo_property *stats, bool mkgp);
 	friend void agent_guider_start_process_change(ImagerWindow *w, indigo_property *property);
 	friend void update_mount_ra_dec(ImagerWindow *w, indigo_property *property, bool update_input);
+	friend void update_mount_epoch(ImagerWindow *w, indigo_property *property);
+	friend void send_sky_map_telescope(ImagerWindow *w);
 	friend void update_mount_az_alt(ImagerWindow *w, indigo_property *property);
 	friend void update_mount_lst(ImagerWindow *w, indigo_property *property);
 	friend void update_mount_display_coordinates(ImagerWindow *w, indigo_property *property);
@@ -1115,6 +1121,13 @@ private:
 	QLCDNumber *m_mount_dec_label;
 	double m_mount_ra;
 	double m_mount_dec;
+	/* The telescope as MOUNT_EQUATORIAL_COORDINATES has it, in the epoch of
+	   MOUNT_EPOCH (0 for now) - the sky map has it in J2000. */
+	double m_mount_epoch = 2000;
+	bool m_sky_map_has_telescope = false;
+	double m_sky_map_telescope_ra = 0, m_sky_map_telescope_dec = 0;
+	double m_sky_map_target_ra = 0, m_sky_map_target_dec = 0;
+	bool m_sky_map_slewing = false;
 	QLabel *m_mount_lst_label;
 	QLabel *m_mount_az_label;
 	QLabel *m_mount_alt_label;

@@ -236,6 +236,8 @@ void update_cooler_onoff(ImagerWindow *w, indigo_property *property) {
 	}
 }
 
+void send_sky_map_telescope(ImagerWindow *w);
+
 void update_mount_ra_dec(ImagerWindow *w, indigo_property *property, bool update_input=false) {
 	indigo_debug("change %s", property->name);
 	double ra = 0, ra_tgt = 0;
@@ -257,7 +259,13 @@ void update_mount_ra_dec(ImagerWindow *w, indigo_property *property, bool update
 
 	w->m_mount_ra = ra;
 	w->m_mount_dec = dec;
-	w->set_sky_map_telescope(ra, dec, ra_tgt, dec_tgt, property->state == INDIGO_BUSY_STATE);
+	w->m_sky_map_has_telescope = true;
+	w->m_sky_map_telescope_ra = ra;
+	w->m_sky_map_telescope_dec = dec;
+	w->m_sky_map_target_ra = ra_tgt;
+	w->m_sky_map_target_dec = dec_tgt;
+	w->m_sky_map_slewing = property->state == INDIGO_BUSY_STATE;
+	send_sky_map_telescope(w);
 
 	QString ra_str(indigo_dtos(ra, "%d: %02d:%04.1f"));
 	QString dec_str(indigo_dtos(dec, "%d' %02d %04.1f"));
@@ -630,10 +638,9 @@ void update_mount_gps_status(ImagerWindow *w, indigo_property *property) {
 	}
 }
 
-/* Precess ra (hours) and dec (degrees) from one equinox to another, 0 being
-   the equinox of now - the precession of indigo_precess(), which the INDIGO
-   client library leaves out. */
-static void sky_map_precess(double from_equinox, double to_equinox, double *ra, double *dec) {
+/* The precession of indigo_precess(), which the INDIGO client library
+   leaves out. */
+void sky_map_precess(double from_equinox, double to_equinox, double *ra, double *dec) {
 	const double PI = 3.14159265358979323846;
 	const double DEG = PI / 180.0;
 	/* the equinox of now, as indigo_jnow() */
@@ -662,6 +669,34 @@ static void sky_map_precess(double from_equinox, double to_equinox, double *ra, 
 	}
 	*ra = a1 / DEG / 15;
 	*dec = asin(z1 > 1 ? 1 : z1 < -1 ? -1 : z1) / DEG;
+}
+
+/* The sky map is J2000 and the mount reports the epoch of MOUNT_EPOCH - J2000
+   by default, but now (0) for some mounts, which is some 20' off. */
+void send_sky_map_telescope(ImagerWindow *w) {
+	if (!w->m_sky_map_has_telescope) {
+		return;
+	}
+	double ra = w->m_sky_map_telescope_ra, dec = w->m_sky_map_telescope_dec;
+	double target_ra = w->m_sky_map_target_ra, target_dec = w->m_sky_map_target_dec;
+	if (w->m_mount_epoch != 2000) {
+		sky_map_precess(w->m_mount_epoch, 2000, &ra, &dec);
+		sky_map_precess(w->m_mount_epoch, 2000, &target_ra, &target_dec);
+	}
+	w->set_sky_map_telescope(ra, dec, target_ra, target_dec, w->m_sky_map_slewing);
+}
+
+void update_mount_epoch(ImagerWindow *w, indigo_property *property) {
+	indigo_debug("change %s", property->name);
+	for (int i = 0; i < property->count; i++) {
+		if (client_match_item(&property->items[i], MOUNT_EPOCH_ITEM_NAME)) {
+			if (property->items[i].number.value != w->m_mount_epoch) {
+				w->m_mount_epoch = property->items[i].number.value;
+				send_sky_map_telescope(w);
+			}
+			break;
+		}
+	}
 }
 
 void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
@@ -4073,6 +4108,9 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 		add_items_to_combobox(this, property, m_mount_select);
 		add_items_to_sequence_model(property, SC_SELECT_MOUNT, 0);
 	}
+	if (client_match_device_property(property, selected_mount_agent, MOUNT_EPOCH_PROPERTY_NAME)) {
+		update_mount_epoch(this, property);
+	}
 	if (client_match_device_property(property, selected_mount_agent, MOUNT_EQUATORIAL_COORDINATES_PROPERTY_NAME)) {
 		update_mount_ra_dec(this, property, true);
 	}
@@ -4563,6 +4601,9 @@ void ImagerWindow::on_property_change(indigo_property* property, char *message) 
 	}
 	if (client_match_device_property(property, selected_mount_agent, FILTER_MOUNT_LIST_PROPERTY_NAME)) {
 		change_combobox_selection(this, property, m_mount_select);
+	}
+	if (client_match_device_property(property, selected_mount_agent, MOUNT_EPOCH_PROPERTY_NAME)) {
+		update_mount_epoch(this, property);
 	}
 	if (client_match_device_property(property, selected_mount_agent, MOUNT_EQUATORIAL_COORDINATES_PROPERTY_NAME)) {
 		update_mount_ra_dec(this, property);
@@ -5317,7 +5358,12 @@ void ImagerWindow::property_delete(indigo_property* property, char *message) {
 		m_mount_dec = 0;
 		set_text(m_mount_ra_input, "");
 		set_text(m_mount_dec_input, "");
+		m_sky_map_has_telescope = false;
 		clear_sky_map_telescope();
+	}
+	if (client_match_device_property(property, selected_mount_agent, MOUNT_EPOCH_PROPERTY_NAME) ||
+	    client_match_device_no_property(property, selected_mount_agent)) {
+		m_mount_epoch = 2000;  /* the default of INDIGO */
 	}
 	if (client_match_device_property(property, selected_mount_agent, MOUNT_HORIZONTAL_COORDINATES_PROPERTY_NAME) ||
 	    client_match_device_no_property(property, selected_mount_agent)) {

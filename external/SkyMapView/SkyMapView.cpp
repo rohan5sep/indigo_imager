@@ -220,6 +220,13 @@ void sort_deep_sky_objects(QVector<SkyMapView::SkyObject> &objects) {
 	});
 }
 
+/* Faint first, so that the bright ones are drawn over them. */
+void sort_stars(QVector<SkyMapView::SkyObject> &stars) {
+	std::stable_sort(stars.begin(), stars.end(), [](const SkyMapView::SkyObject &a, const SkyMapView::SkyObject &b) {
+		return a.mag > b.mag;
+	});
+}
+
 void to_vector(double ra, double dec, double vector[3]) {
 	const double r = ra * 15 * DEG, d = dec * DEG;
 	vector[0] = std::cos(d) * std::cos(r);
@@ -402,7 +409,9 @@ void SkyMapView::setServerUrl(const QString &url) {
 		return;
 	}
 	m_server_url = url;
-	m_stars.clear();
+	if (!m_star_catalog) {
+		m_stars.clear();
+	}
 	if (!m_deep_sky_catalog) {
 		m_deep_sky.clear();
 	}
@@ -416,6 +425,7 @@ void SkyMapView::reload() {
 	m_generation++;
 	m_pending = 0;
 	m_failed = false;
+	m_failed_files = 0;
 	m_error.clear();
 	updateToolbar();
 	if (m_server_url.isEmpty()) {
@@ -450,13 +460,18 @@ void SkyMapView::requestFile(DataFile file) {
 		m_pending--;
 		if (reply->error() != QNetworkReply::NoError) {
 			m_failed = true;
+			m_failed_files |= 1 << file;
 			m_error = reply->errorString();
+			const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+			m_failure_reason = code.isValid() ? QString("HTTP %1 %2").arg(code.toInt()).arg(reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString()).trimmed() : m_error;
 		} else {
 			QJsonParseError error;
 			const QJsonDocument document = QJsonDocument::fromJson(reply->readAll(), &error);
 			if (error.error != QJsonParseError::NoError || !document.isObject()) {
 				m_failed = true;
+				m_failed_files |= 1 << file;
 				m_error = QString("%1: %2").arg(FILE_NAMES[file], error.errorString());
+				m_failure_reason = m_error;
 			} else {
 				parseFile(file, document.object());
 			}
@@ -470,18 +485,58 @@ void SkyMapView::requestFile(DataFile file) {
 			} else {
 				setStatus(QString("Sky map from %1: %2 stars, %3 deep sky objects").arg(server).arg(m_stars.size()).arg(m_deep_sky.size()));
 			}
+			if (m_failed) {
+				reportFailure();
+			} else {
+				m_reported_failure.clear();
+			}
 		}
 		update();
 	});
+}
+
+/* Say once what the server could not give - the same files missing again on
+   each reload would only repeat it. */
+void SkyMapView::reportFailure() {
+	QStringList missing;
+	if (m_failed_files & (1 << FileStars)) {
+		if (m_star_catalog) {
+			missing << "the Sun" << "the Moon" << "the planets";
+		} else {
+			missing << "the stars" << "the Sun" << "the Moon" << "the planets";
+		}
+	}
+	if (m_failed_files & (1 << FileDeepSky)) {
+		missing << "the deep sky objects";
+	}
+	if (m_failed_files & ((1 << FileConstellationLines) | (1 << FileConstellationNames))) {
+		missing << "the constellations";
+	}
+	if (missing.isEmpty()) {
+		return;
+	}
+	QString list = missing.takeLast();
+	if (!missing.isEmpty()) {
+		list = missing.join(", ") + " and " + list;
+	}
+	list[0] = list[0].toUpper();
+	const QString key = QString("%1 %2").arg(m_server_url).arg(m_failed_files);
+	if (key != m_reported_failure) {
+		m_reported_failure = key;
+		emit loadFailed(QString("%1 are not available from %2 (%3) - they need the web applications of the INDIGO server").arg(list, QUrl(m_server_url).authority(), m_failure_reason));
+	}
 }
 
 void SkyMapView::parseFile(DataFile file, const QJsonObject &root) {
 	const QJsonArray features = root.value("features").toArray();
 	switch (file) {
 		case FileStars: {
-			m_stars.clear();
+			/* the bodies of the solar system come with the stars */
+			if (!m_star_catalog) {
+				m_stars.clear();
+				m_stars.reserve(features.size());
+			}
 			m_solar_system.clear();
-			m_stars.reserve(features.size());
 			for (const QJsonValue &value : features) {
 				const QJsonObject feature = value.toObject();
 				SkyObject object;
@@ -499,7 +554,7 @@ void SkyMapView::parseFile(DataFile file, const QJsonObject &root) {
 					object.label = name;
 					object.name = name;
 					m_solar_system.append(object);
-				} else {
+				} else if (!m_star_catalog) {
 					object.type = ObjectStar;
 					object.label = name;
 					QStringList names;
@@ -516,10 +571,9 @@ void SkyMapView::parseFile(DataFile file, const QJsonObject &root) {
 					m_stars.append(object);
 				}
 			}
-			/* faint first, so that the bright ones are drawn over them */
-			std::sort(m_stars.begin(), m_stars.end(), [](const SkyObject &a, const SkyObject &b) {
-				return a.mag > b.mag;
-			});
+			if (!m_star_catalog) {
+				sort_stars(m_stars);
+			}
 			break;
 		}
 		case FileDeepSky: {
@@ -619,6 +673,41 @@ SkyMapView::SkyObject SkyMapView::deepSkyObject(const QString &id, const QString
 	object.angle = angle;
 	name_deep_sky_object(id.simplified(), simplify_names(names), object.label, object.name);
 	return object;
+}
+
+SkyMapView::SkyObject SkyMapView::starObject(int hip, const QString &name, const QString &designation, double ra, double dec, double mag) {
+	SkyObject object;
+	object.type = ObjectStar;
+	object.ra = normalize_ra(ra);
+	object.dec = dec;
+	object.mag = mag;
+	object.label = name.simplified();
+	QStringList names;
+	if (!object.label.isEmpty()) {
+		names.append(object.label);
+	}
+	if (!designation.simplified().isEmpty()) {
+		names.append(designation.simplified());
+	}
+	if (hip > 0) {
+		names.append(QString("HIP %1").arg(hip));
+	}
+	object.name = names.join(", ");
+	return object;
+}
+
+void SkyMapView::setStarCatalog(const QVector<SkyObject> &stars) {
+	const bool had_catalog = m_star_catalog;
+	m_star_catalog = !stars.isEmpty();
+	if (m_star_catalog || had_catalog) {
+		m_stars = stars;
+		sort_stars(m_stars);
+	}
+	if (had_catalog && !m_star_catalog && !m_server_url.isEmpty()) {
+		reload();  /* back to the server's stars */
+	}
+	updateToolbar();
+	update();
 }
 
 void SkyMapView::setDeepSkyCatalog(const QVector<SkyObject> &objects) {
@@ -1176,6 +1265,20 @@ double SkyMapView::deepSkyLimit() const {
 	return 7.0 + 1.5 * std::log2(std::max(m_zoom, 1.0));
 }
 
+/* As many stars as the server gives at the widest view (to magnitude 6),
+   one magnitude more for each step of zoom. */
+double SkyMapView::starLimit() const {
+	return 6.0 + std::log2(std::max(m_zoom, 1.0));
+}
+
+int SkyMapView::firstStarShown() const {
+	const double limit = starLimit();
+	const auto first = std::partition_point(m_stars.begin(), m_stars.end(), [limit](const SkyObject &star) {
+		return star.mag > limit;
+	});
+	return (int)(first - m_stars.begin());
+}
+
 /* The radius an object is drawn with at the current zoom. */
 double SkyMapView::objectRadius(const SkyObject &object) const {
 	const double zoom_log = std::log2(std::max(m_zoom, 1.0));
@@ -1587,7 +1690,8 @@ void SkyMapView::paintObjects(QPainter &painter) {
 
 	painter.setPen(Qt::NoPen);
 	painter.setBrush(STAR_COLOR);
-	for (const SkyObject &star : m_stars) {
+	for (int i = firstStarShown(); i < m_stars.size(); i++) {
+		const SkyObject &star = m_stars.at(i);
 		QPointF point;
 		if (project(star.ra, star.dec, point) && bounds.contains(point)) {
 			const double radius = objectRadius(star);
@@ -1901,11 +2005,12 @@ void SkyMapView::paintInfo(QPainter &painter, double lst) {
 	}
 	paint_info_box(painter, area, lines, Qt::AlignBottom | Qt::AlignLeft, font());
 
-	/* loading or failure - in the middle while there is nothing to show */
-	if (!isLoaded() || (m_failed && m_pending == 0)) {
+	/* loading or failure - in the middle while there is nothing to show;
+	   what is missing from a map that has its stars goes to loadFailed() */
+	if (!isLoaded()) {
 		QVector<InfoLine> status_lines;
 		status_lines.append(InfoLine{ m_status, m_failed ? WARNING_COLOR : INFO_TEXT_COLOR, false });
-		paint_info_box(painter, area, status_lines, isLoaded() ? (Qt::AlignTop | Qt::AlignHCenter) : Qt::AlignCenter, font());
+		paint_info_box(painter, area, status_lines, Qt::AlignCenter, font());
 	}
 }
 
@@ -1966,8 +2071,8 @@ bool SkyMapView::findObject(const QPointF &position, SkyObject &object) const {
 			test(candidate);
 		}
 	}
-	for (const SkyObject &candidate : m_stars) {
-		test(candidate);
+	for (int i = firstStarShown(); i < m_stars.size(); i++) {
+		test(m_stars.at(i));
 	}
 	return found;
 }

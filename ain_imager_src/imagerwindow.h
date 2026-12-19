@@ -86,6 +86,7 @@ class BalanceBar;
 #include "qaddcustomobject.h"
 #include "qconfigdialog.h"
 #include <IndigoSequence.h>
+#include <SchedulerWidget.h>
 
 /* Precess ra (hours) and dec (degrees) from one equinox to another, 0 being
    the equinox of now - as MOUNT_EPOCH has it. */
@@ -335,6 +336,7 @@ public slots:
 	void on_restore_window_size_changed(bool status);
 	void on_compact_window_layout_changed(bool enabled);
 	void on_require_confirmtion(bool status);
+	void on_scheduler_enabled_changed(bool enabled);
 	void on_bonjour_changed(bool status);
 	void on_use_suffix_changed(bool status);
 	void on_use_state_icons_changed(bool status);
@@ -373,7 +375,7 @@ public slots:
 	void on_statistics_show(bool enabled);
 	void on_imager_show_reference(bool status);
 	void on_antialias_guide_view(bool status);
-	void on_create_preview(indigo_property *property, indigo_item *item, bool save_blob);
+	void on_create_preview(indigo_property *property, indigo_item *item, bool save_blob, bool saved_remotely);
 	void on_obsolete_preview(indigo_property *property, indigo_item *item);
 	void on_remove_preview(indigo_property *property, indigo_item *item);
 
@@ -400,6 +402,8 @@ public slots:
 	void on_remove_synced_remote_files(bool clicked);
 
 	void on_scripting_agent_selected(int index);
+	void on_scheduler_agent_selected(const QString& agent);
+	void on_scheduler_send_requests(const QList<SchedulerRequest>& requests);
 
 	void on_focus_start_stop(bool clicked);
 	void on_focus_preview_start_stop(bool clicked);
@@ -1280,7 +1284,7 @@ private:
 	bool m_solver_source_pending = false;
 
 	// solver agent switch: the servers still switching, true when the new driver is already requested
-	QSet<QString> m_solver_servers;
+	QSet<QString> m_solver_servers;	// the connected servers, also used to load the Scheduler Agent
 	QHash<QString, bool> m_solver_switch_pending;
 	int m_solver_switch_target = AIN_SOLVER_ASTROMETRY;
 	bool m_solver_switch_succeeded = false;
@@ -1318,6 +1322,7 @@ private:
 	indigo_item *m_indigo_item;
 
 	IndigoSequence *m_sequence_editor2;
+	SchedulerWidget *m_scheduler;
 
 	QString m_image_key;
 	QString m_guider_key;
@@ -1336,6 +1341,8 @@ private:
 	QString m_last_remote_image_file;
 
 	void window_log(const char *message, int state = INDIGO_OK_STATE);
+	void show_scheduler_tab(bool show);
+	void load_scheduler_agent(const QString &server) const;
 
 	void change_jpeg_settings_property(
 		const char *agent,
@@ -1351,6 +1358,10 @@ private:
 	void create_focuser_tab(QFrame *capture_frame);
 	void create_imager_tab(QFrame *camera_frame);
 	void create_sequence_tab(QFrame *sequence_frame);
+	void create_scheduler_tab(QFrame *scheduler_frame);
+	void scheduler_property_define(indigo_property *property);
+	void scheduler_property_change(indigo_property *property);
+	void scheduler_property_delete(indigo_property *property);
 	void create_guider_tab(QFrame *guider_frame);
 	void create_telescope_tab(QFrame *solver_frame);
 	void create_solver_tab(QFrame *telescope_frame);
@@ -1511,7 +1522,7 @@ private:
 	void show_selected_preview_in_solver_tab(QString &solver_source);
 	bool save_blob_item_with_prefix(indigo_item *item, const char *prefix, char *file_name, bool auto_construct = true);
 	bool save_blob_item(indigo_item *item, char *file_name);
-	void save_blob_item(indigo_item *item);
+	void save_blob_item(indigo_item *item, bool saved_remotely);
 
 	void sync_remote_files();
 	void remove_synced_remote_files();
@@ -1529,10 +1540,11 @@ private:
 enum {
 	CAPTURE_TAB = 0,
 	SEQUENCE_TAB = 1,
-	FOCUSER_TAB = 2,
-	GUIDER_TAB = 3,
-	TELESCOPE_TAB = 4,
-	SOLVER_TAB = 5
+	SCHEDULER_TAB = 2,
+	FOCUSER_TAB = 3,
+	GUIDER_TAB = 4,
+	TELESCOPE_TAB = 5,
+	SOLVER_TAB = 6
 };
 
 #endif // IMAGERWINDOW_H

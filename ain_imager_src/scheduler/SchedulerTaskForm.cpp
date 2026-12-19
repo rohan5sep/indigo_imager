@@ -1,0 +1,836 @@
+// Copyright (c) 2026 Rumen G.Bogdanovski
+// All rights reserved.
+//
+// You can use this software under the terms of 'INDIGO Astronomy
+// open-source license' (see LICENSE.md).
+//
+// THIS SOFTWARE IS PROVIDED BY THE AUTHORS 'AS IS' AND ANY EXPRESS
+// OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+// GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+// WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+// NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#include "SchedulerTaskForm.h"
+#include "SchedulerTask.h"
+#include "QLineEditSG.h"
+#include "SexagesimalConverter.h"
+#include "SelectObject.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDateTimeEdit>
+#include <QDoubleSpinBox>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QRegularExpression>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QWidgetAction>
+
+#define NUMBER "([+-]?\\d+(?:\\.\\d*)?|[+-]?\\.\\d+)"
+
+static QString number(double value) {
+	return QString::number(value, 'g', 10);
+}
+
+static QDoubleSpinBox *doubleSpin(double min, double max, double step, int decimals, double value) {
+	QDoubleSpinBox *spin = new QDoubleSpinBox();
+	spin->setRange(min, max);
+	spin->setSingleStep(step);
+	spin->setDecimals(decimals);
+	spin->setValue(value);
+	return spin;
+}
+
+static QSpinBox *intSpin(int min, int max, int value) {
+	QSpinBox *spin = new QSpinBox();
+	spin->setRange(min, max);
+	spin->setValue(value);
+	return spin;
+}
+
+static QComboBox *combo(const QStringList& items) {
+	QComboBox *box = new QComboBox();
+	box->addItems(items);
+	return box;
+}
+
+/* a number that fits the spin box exactly, otherwise the form can not show it */
+static bool setSpin(QDoubleSpinBox *spin, const QString& text) {
+	bool ok;
+	double value = text.toDouble(&ok);
+	if (!ok || value < spin->minimum() || value > spin->maximum()) {
+		return false;
+	}
+	spin->setValue(value);
+	return qAbs(spin->value() - value) < 1e-9;
+}
+
+static bool setSpin(QSpinBox *spin, const QString& text) {
+	bool ok;
+	int value = text.toInt(&ok);
+	if (!ok || value < spin->minimum() || value > spin->maximum()) {
+		return false;
+	}
+	spin->setValue(value);
+	return true;
+}
+
+static bool setCombo(QComboBox *box, const QString& text) {
+	int index = box->findText(text.trimmed(), Qt::MatchFixedString);
+	if (index < 0) {
+		return false;
+	}
+	box->setCurrentIndex(index);
+	return true;
+}
+
+SchedulerTaskForm::SchedulerTaskForm(QWidget *parent) : QWidget(parent) {
+	m_layout = new QGridLayout(this);
+	m_layout->setContentsMargins(4, 4, 4, 4);
+	m_layout->setVerticalSpacing(3);
+	m_layout->setColumnStretch(1, 1);
+	m_layout->setAlignment(Qt::AlignTop);
+
+	// the value columns are as wide as the widest value, an absolute time of a window,
+	// the join column as the widest check box between two values
+	QDateTimeEdit probe_time;
+	probe_time.setDisplayFormat("yyyy-MM-dd HH:mm");
+	QComboBox probe_combo;
+	probe_combo.addItem("astronomical");
+	m_value_width = qMax(probe_time.sizeHint().width(), probe_combo.sizeHint().width());
+	m_join_width = QCheckBox("precise").sizeHint().width();
+
+	// @task
+	m_name = new QLineEdit();
+	m_name->setMaxLength(40);
+	m_name->setPlaceholderText("required, unique, without '|'");
+	addField("task", "Task name", "The name of the task, 1-40 bytes, without '|', unique", { m_name },
+		[this]() { return m_name->text().trimmed(); },
+		[this](const QString& value) { m_name->setText(value); return true; },
+		[this]() { m_name->clear(); }
+	);
+
+	// @target
+	m_target_ra = new QLineEditSG(QLineEditSG::RA);
+	m_target_ra->setPlaceholderText("RA");
+	m_target_ra->setToolTip("RA in hours, hh:mm:ss");
+	m_target_dec = new QLineEditSG(QLineEditSG::DEC);
+	m_target_dec->setPlaceholderText("Dec");
+	m_target_dec->setToolTip("Dec in degrees, ±dd:mm:ss");
+	QToolButton *find = new QToolButton();
+	find->setIcon(QIcon(":resource/find.png"));
+	find->setToolTip("Select the object from the database; an empty task name is set to the object name");
+	connect(find, &QToolButton::clicked, this, [this, find]() {
+		// a parent in the tab widget would take the frame of the popup away, as in IndigoSequenceItem
+		QMenu *menu = new QMenu(window());
+		SelectObjectWidget *select = new SelectObjectWidget();
+		QWidgetAction *action = new QWidgetAction(menu);
+		action->setDefaultWidget(select);
+		menu->addAction(action);
+		connect(select, &SelectObjectWidget::objectSelected, this, [this, menu](const QString &name, double ra, double dec) {
+			m_target_ra->setValue(ra);
+			m_target_dec->setValue(dec);
+			if (m_name->text().trimmed().isEmpty()) {
+				m_name->setText(name.left(40));
+			}
+			menu->close();
+			emit changed();
+			emitTargetChanged();
+		});
+		menu->exec(find->mapToGlobal(QPoint(0, find->height())));
+		delete menu;
+	});
+	// the first goto of the steps goes to the target: a precise goto with this exposure, or a slew
+	m_precise_goto = new QCheckBox("precise");
+	m_precise_goto->setToolTip("The first goto of the steps goes to the target.\nChecked: a precise goto that plate solves exposures of this length to center the target.\nUnchecked: a slew.");
+	m_precise_exposure = doubleSpin(0, 80, 1, 1, 1);
+	m_precise_exposure->setSuffix(" s");
+	m_precise_exposure->setToolTip("The exposure of the precise goto");
+	connect(m_precise_goto, &QCheckBox::toggled, this, [this]() {
+		updateEnabled();
+		emitTargetChanged();
+	});
+	connect(m_precise_exposure, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &SchedulerTaskForm::emitTargetChanged);
+	// a typed coordinate counts when the edit is finished
+	for (QLineEditSG *edit : { m_target_ra, m_target_dec }) {
+		connect(edit, &QLineEdit::textEdited, this, [this]() { m_target_edited = true; });
+		connect(edit, &QLineEdit::editingFinished, this, [this]() {
+			if (m_target_edited) {
+				m_target_edited = false;
+				emitTargetChanged();
+			}
+		});
+	}
+	addField("target", "Target", "J2000 coordinates, RA in hours and Dec in degrees.\nThe body uses them as scheduler_task.ra and scheduler_task.dec: the first goto of the steps goes to them.", { m_target_ra, m_target_dec, find, nullptr, m_precise_goto, m_precise_exposure },
+		[this]() {
+			return SexagesimalConverter::doubleToString(m_target_ra->value(), 2) + " " + SexagesimalConverter::doubleToString(m_target_dec->value(), 2, true);
+		},
+		[this](const QString& value) {
+			QStringList tokens = value.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+			if (tokens.size() != 2) return false;
+			bool ok_ra, ok_dec;
+			double ra = SexagesimalConverter::stringToDouble(tokens[0], &ok_ra);
+			double dec = SexagesimalConverter::stringToDouble(tokens[1], &ok_dec);
+			if (!ok_ra || !ok_dec || ra < 0 || ra >= 24 || dec < -90 || dec > 90) return false;
+			m_target_ra->setValue(ra);
+			m_target_dec->setValue(dec);
+			return true;
+		},
+		[this]() { m_target_ra->clear(); m_target_dec->clear(); }
+	);
+
+	// @priority
+	m_priority_class = combo({ "urgent", "high", "normal", "low", "hook" });
+	m_priority_level = intSpin(0, 100, 50);
+	connect(m_priority_class, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { updateEnabled(); });
+	addField("priority", "Priority", "The class decides first; the level 0-100 and the sky bonuses decide within a class.\nThe level of an urgent task is ignored.\nhook: the task runs only as a hook and is never scheduled as an ordinary task;\nit has no level and no scheduling keys.", { m_priority_class, m_priority_level },
+		[this]() {
+			if (m_priority_class->currentText() == "urgent" || m_priority_class->currentText() == "hook") return m_priority_class->currentText();
+			return m_priority_class->currentText() + " " + QString::number(m_priority_level->value());
+		},
+		[this](const QString& value) {
+			QStringList tokens = value.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+			if (tokens.isEmpty() || tokens.size() > 2 || !setCombo(m_priority_class, tokens[0])) return false;
+			if (tokens[0] == "hook" && tokens.size() > 1) return false;
+			m_priority_level->setValue(50);
+			return tokens.size() == 1 || setSpin(m_priority_level, tokens[1]);
+		},
+		[this]() { m_priority_class->setCurrentText("normal"); m_priority_level->setValue(50); }
+	);
+
+	// @duration
+	QSpinBox *duration = intSpin(1, 1440, 60);
+	duration->setSuffix(" min");
+	addField("duration", "Duration", "The expected run time; without it the scheduler estimates it from the sequence.\nIt is not a time limit.", { duration },
+		[duration]() { return QString::number(duration->value()); },
+		[duration](const QString& value) { return setSpin(duration, value.trimmed()); },
+		[duration]() { duration->setValue(60); }
+	);
+
+	// @altitude
+	QDoubleSpinBox *altitude = doubleSpin(0, 90, 1, 1, 30);
+	altitude->setPrefix("> ");
+	altitude->setSuffix("°");
+	addField("altitude", "Altitude", "Minimum target altitude", { altitude },
+		[altitude]() { return "> " + number(altitude->value()); },
+		[altitude](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^>=?\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(altitude, match.captured(1));
+		},
+		[altitude]() { altitude->setValue(30); }
+	);
+
+	// @airmass
+	QDoubleSpinBox *airmass = doubleSpin(1, 100, 0.1, 2, 2);
+	airmass->setPrefix("< ");
+	addField("airmass", "Airmass", "Maximum airmass", { airmass },
+		[airmass]() { return "< " + number(airmass->value()); },
+		[airmass](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^<=?\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(airmass, match.captured(1));
+		},
+		[airmass]() { airmass->setValue(2); }
+	);
+
+	// @ha
+	QDoubleSpinBox *ha_from = doubleSpin(-12, 12, 0.5, 2, -2);
+	QDoubleSpinBox *ha_to = doubleSpin(-12, 12, 0.5, 2, 2);
+	QLabel *ha_dots = new QLabel("..");
+	addField("ha", "Hour angle", "Allowed hour angle in hours; when 'from' is greater than 'to' the range wraps across 12h", { ha_from, ha_dots, ha_to },
+		[ha_from, ha_to]() { return number(ha_from->value()) + " .. " + number(ha_to->value()); },
+		[ha_from, ha_to](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^" NUMBER "\\s*\\.\\.\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(ha_from, match.captured(1)) && setSpin(ha_to, match.captured(2));
+		},
+		[ha_from, ha_to]() { ha_from->setValue(-2); ha_to->setValue(2); }
+	);
+
+	// @moon
+	QDoubleSpinBox *moon = doubleSpin(0, 180, 1, 1, 40);
+	moon->setPrefix("> ");
+	moon->setSuffix("°");
+	QCheckBox *moon_has_width = new QCheckBox("width");
+	moon_has_width->setToolTip("Lorentzian moon avoidance: the full distance applies at full moon, half of it 'width' days before and after");
+	QDoubleSpinBox *moon_width = doubleSpin(0.5, 30, 0.5, 1, 7);
+	moon_width->setSuffix(" d");
+	connect(moon_has_width, &QCheckBox::toggled, this, [this]() { updateEnabled(); });
+	addField("moon", "Moon distance", "Minimum distance from the Moon, ignored while the Moon is below the horizon", { moon, moon_has_width, moon_width },
+		[moon, moon_has_width, moon_width]() {
+			QString text = "> " + number(moon->value());
+			if (moon_has_width->isChecked()) text += " width " + number(moon_width->value());
+			return text;
+		},
+		[moon, moon_has_width, moon_width](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^>=?\\s*" NUMBER "(?:\\s+width\\s+" NUMBER ")?$", QRegularExpression::CaseInsensitiveOption).match(value.trimmed());
+			if (!match.hasMatch() || !setSpin(moon, match.captured(1))) return false;
+			moon_has_width->setChecked(!match.captured(2).isEmpty());
+			return match.captured(2).isEmpty() || setSpin(moon_width, match.captured(2));
+		},
+		[moon, moon_has_width, moon_width]() { moon->setValue(40); moon_has_width->setChecked(false); moon_width->setValue(7); }
+	);
+	m_fields.last().widgets.removeOne(moon_width);
+
+	// @illumination
+	QDoubleSpinBox *illumination = doubleSpin(0, 100, 5, 1, 50);
+	illumination->setPrefix("< ");
+	illumination->setSuffix(" %");
+	addField("illumination", "Moon illumination", "Maximum Moon illumination, ignored while the Moon is below the horizon", { illumination },
+		[illumination]() { return "< " + number(illumination->value()); },
+		[illumination](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^<=?\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(illumination, match.captured(1));
+		},
+		[illumination]() { illumination->setValue(50); }
+	);
+
+	// @twilight
+	QComboBox *twilight = combo({ "none", "civil", "nautical", "astronomical" });
+	addField("twilight", "Darkness", "civil, nautical and astronomical: the Sun must be below -6°, -12° or -18°", { twilight },
+		[twilight]() { return twilight->currentText(); },
+		[twilight](const QString& value) { return setCombo(twilight, value); },
+		[twilight]() { twilight->setCurrentText("astronomical"); }
+	);
+
+	// @transparency
+	QComboBox *transparency = combo({ "photometric", "clear", "cirrus", "any" });
+	addField("transparency", "Transparency", "The worst transparency reported by the cloud sensors of the Auxiliary Agent that the task accepts;\na level accepts every better one. Without it the task needs clear sky.\nWithout a cloud sensor the sky counts as clear, so a photometric task never runs.", { transparency },
+		[transparency]() { return transparency->currentText(); },
+		[transparency](const QString& value) { return setCombo(transparency, value); },
+		[transparency]() { transparency->setCurrentText("cirrus"); }
+	);
+
+	// @sky
+	QDoubleSpinBox *sky = doubleSpin(0, 25, 0.1, 2, 20.5);
+	sky->setPrefix("> ");
+	sky->setSuffix(" mag/arcsec²");
+	addField("sky", "Sky brightness", "Minimum sky brightness measured at the zenith by an SQM of the Auxiliary Agent;\nthe task runs while the sky is at least this dark, a missing reading passes", { sky },
+		[sky]() { return "> " + number(sky->value()); },
+		[sky](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^>=?\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(sky, match.captured(1));
+		},
+		[sky]() { sky->setValue(20.5); }
+	);
+
+	// @seeing
+	QDoubleSpinBox *seeing = doubleSpin(0, 5, 0.1, 2, 2);
+	seeing->setPrefix("< ");
+	seeing->setSuffix("\"");
+	addField("seeing", "Seeing", "Maximum seeing FWHM in arcseconds reported by the Auxiliary Agent,\nscaled from the zenith to the airmass of the target; a missing reading passes", { seeing },
+		[seeing]() { return "< " + number(seeing->value()); },
+		[seeing](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^<=?\\s*" NUMBER "$").match(value.trimmed());
+			return match.hasMatch() && setSpin(seeing, match.captured(1));
+		},
+		[seeing]() { seeing->setValue(2); }
+	);
+
+	// @conditions
+	QComboBox *conditions = combo({ "continue", "abort" });
+	addField("conditions", "When the sky gets worse", "What happens to a running task when its transparency, sky brightness or seeing limit fails", { conditions },
+		[conditions]() { return conditions->currentText(); },
+		[conditions](const QString& value) { return setCombo(conditions, value); },
+		[conditions]() { conditions->setCurrentText("abort"); }
+	);
+
+	// @window
+	m_window_kind = combo({ "nightly", "absolute" });
+	m_window_kind->setToolTip("nightly: HH:MM every night, never expires\nabsolute: YYYY-MM-DD HH:MM, the task expires when the end has passed");
+	m_window_has_start = new QCheckBox("from");
+	m_window_start = new QDateTimeEdit();
+	m_window_start->setTimeSpec(Qt::UTC);
+	m_window_has_end = new QCheckBox("to");
+	m_window_end = new QDateTimeEdit();
+	m_window_end->setTimeSpec(Qt::UTC);
+	auto window_format = [this]() {
+		QString format = m_window_kind->currentText() == "nightly" ? "HH:mm" : "yyyy-MM-dd HH:mm";
+		m_window_start->setDisplayFormat(format);
+		m_window_end->setDisplayFormat(format);
+	};
+	connect(m_window_kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, window_format);
+	connect(m_window_has_start, &QCheckBox::toggled, this, [this]() { updateEnabled(); });
+	connect(m_window_has_end, &QCheckBox::toggled, this, [this]() { updateEnabled(); });
+	auto window_reset = [this, window_format]() {
+		m_window_kind->setCurrentText("nightly");
+		window_format();
+		QDate today = QDateTime::currentDateTimeUtc().date();
+		m_window_start->setDateTime(QDateTime(today, QTime(20, 0), Qt::UTC));
+		m_window_end->setDateTime(QDateTime(today.addDays(1), QTime(4, 0), Qt::UTC));
+		m_window_has_start->setChecked(true);
+		m_window_has_end->setChecked(true);
+	};
+	window_reset();
+	addField("window", "Time window", "Time window in UTC; the whole run must fit in it", { m_window_kind, m_window_has_start, m_window_start, nullptr, m_window_has_end, m_window_end },
+		[this]() {
+			QString format = m_window_kind->currentText() == "nightly" ? "HH:mm" : "yyyy-MM-dd HH:mm";
+			QString start = m_window_has_start->isChecked() ? m_window_start->dateTime().toUTC().toString(format) : QString();
+			QString end = m_window_has_end->isChecked() ? m_window_end->dateTime().toUTC().toString(format) : QString();
+			return (start + " .. " + end).trimmed();
+		},
+		[this, window_format](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^(?:(\\d{4}-\\d{2}-\\d{2})\\s+)?(\\d{1,2}:\\d{2})?\\s*\\.\\.\\s*(?:(\\d{4}-\\d{2}-\\d{2})\\s+)?(\\d{1,2}:\\d{2})?$").match(value.trimmed());
+			if (!match.hasMatch()) return false;
+			bool has_start = !match.captured(2).isEmpty();
+			bool has_end = !match.captured(4).isEmpty();
+			bool start_date = !match.captured(1).isEmpty();
+			bool end_date = !match.captured(3).isEmpty();
+			if ((!has_start && start_date) || (!has_end && end_date) || (!has_start && !has_end)) return false;
+			bool absolute = start_date || end_date;
+			// both ends use the same form
+			if ((has_start && start_date != absolute) || (has_end && end_date != absolute)) return false;
+			m_window_kind->setCurrentText(absolute ? "absolute" : "nightly");
+			window_format();
+			QDate today = QDateTime::currentDateTimeUtc().date();
+			auto parse_end = [&](const QString& date, const QString& clock, QDateTimeEdit *edit) {
+				QTime time = QTime::fromString(clock.length() == 4 ? "0" + clock : clock, "HH:mm");
+				QDate day = absolute ? QDate::fromString(date, "yyyy-MM-dd") : today;
+				if (!time.isValid() || !day.isValid()) return false;
+				edit->setDateTime(QDateTime(day, time, Qt::UTC));
+				return true;
+			};
+			m_window_has_start->setChecked(has_start);
+			m_window_has_end->setChecked(has_end);
+			return (!has_start || parse_end(match.captured(1), match.captured(2), m_window_start)) &&
+				(!has_end || parse_end(match.captured(3), match.captured(4), m_window_end));
+		},
+		window_reset
+	);
+	m_fields.last().widgets.removeOne(m_window_start);
+	m_fields.last().widgets.removeOne(m_window_end);
+
+	// @repeat
+	QSpinBox *repeat = intSpin(1, 10000, 2);
+	repeat->setSuffix(" runs");
+	QCheckBox *repeat_has_every = new QCheckBox("every");
+	QSpinBox *repeat_every = intSpin(0, 100000, 30);
+	repeat_every->setSuffix(" min");
+	connect(repeat_has_every, &QCheckBox::toggled, this, [this]() { updateEnabled(); });
+	addField("repeat", "Repeat", "The number of successful runs, with an optional pause between them", { repeat, repeat_has_every, repeat_every },
+		[repeat, repeat_has_every, repeat_every]() {
+			QString text = QString::number(repeat->value());
+			if (repeat_has_every->isChecked()) text += " every " + QString::number(repeat_every->value());
+			return text;
+		},
+		[repeat, repeat_has_every, repeat_every](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^(\\d+)(?:\\s+every\\s+(\\d+))?$", QRegularExpression::CaseInsensitiveOption).match(value.trimmed());
+			if (!match.hasMatch() || !setSpin(repeat, match.captured(1))) return false;
+			repeat_has_every->setChecked(!match.captured(2).isEmpty());
+			return match.captured(2).isEmpty() || setSpin(repeat_every, match.captured(2));
+		},
+		[repeat, repeat_has_every, repeat_every]() { repeat->setValue(2); repeat_has_every->setChecked(false); repeat_every->setValue(30); }
+	);
+	m_fields.last().widgets.removeOne(repeat_every);
+
+	// @retry
+	QSpinBox *retry = intSpin(0, 100, 1);
+	retry->setSuffix(" times");
+	QCheckBox *retry_has_after = new QCheckBox("after");
+	QSpinBox *retry_after = intSpin(0, 100000, 10);
+	retry_after->setSuffix(" min");
+	connect(retry_has_after, &QCheckBox::toggled, this, [this]() { updateEnabled(); });
+	addField("retry", "Retry", "Reruns after failures, shared by all runs of the task, with an optional delay", { retry, retry_has_after, retry_after },
+		[retry, retry_has_after, retry_after]() {
+			QString text = QString::number(retry->value());
+			if (retry_has_after->isChecked()) text += " after " + QString::number(retry_after->value());
+			return text;
+		},
+		[retry, retry_has_after, retry_after](const QString& value) {
+			QRegularExpressionMatch match = QRegularExpression("^(\\d+)(?:\\s+after\\s+(\\d+))?$", QRegularExpression::CaseInsensitiveOption).match(value.trimmed());
+			if (!match.hasMatch() || !setSpin(retry, match.captured(1))) return false;
+			retry_has_after->setChecked(!match.captured(2).isEmpty());
+			return match.captured(2).isEmpty() || setSpin(retry_after, match.captured(2));
+		},
+		[retry, retry_has_after, retry_after]() { retry->setValue(1); retry_has_after->setChecked(false); retry_after->setValue(10); }
+	);
+	m_fields.last().widgets.removeOne(retry_after);
+
+	// @preempted
+	QComboBox *preempted = combo({ "retry", "fail" });
+	addField("preempted", "When preempted", "What happens to this task when an urgent task interrupts it", { preempted },
+		[preempted]() { return preempted->currentText(); },
+		[preempted](const QString& value) { return setCombo(preempted, value); },
+		[preempted]() { preempted->setCurrentText("retry"); }
+	);
+
+	// @enabled
+	QComboBox *enabled = combo({ "yes", "no" });
+	addField("enabled", "Enabled", "A disabled task is kept but never selected", { enabled },
+		[enabled]() { return enabled->currentText(); },
+		[enabled](const QString& value) { return setCombo(enabled, value); },
+		[enabled]() { enabled->setCurrentText("no"); }
+	);
+
+	// free text keys
+	struct TextKey { const char *key; const char *label; const char *tooltip; int length; };
+	static const TextKey text_keys[] = {
+		{ "folder", "Folder", "Save the frames of this task in this subfolder, shared by tasks with the same folder; 'none' leaves the folder of the Imager Agent alone", 40 },
+		{ "observer", "Observer", "Written as the FITS header OBSERVER", 56 },
+		{ "pi", "PI", "The principal investigator, written as the FITS header PI_NAME", 56 },
+		{ "project", "Project", "The project or proposal identifier, written as the FITS header PROPID", 56 },
+	};
+	for (const TextKey& text_key : text_keys) {
+		if (QString(text_key.key) == "observer") {
+			// the observer, PI and project have their own page
+			m_main_layout = m_layout;
+			m_main_row = m_row;
+			m_observer_page = new QWidget(this);
+			m_layout = new QGridLayout(m_observer_page);
+			m_layout->setContentsMargins(m_main_layout->contentsMargins());
+			m_layout->setVerticalSpacing(m_main_layout->verticalSpacing());
+			m_layout->setColumnStretch(1, 1);
+			m_layout->setAlignment(Qt::AlignTop);
+			m_row = 0;
+		}
+		QLineEdit *edit = new QLineEdit();
+		edit->setMaxLength(text_key.length);
+		addField(text_key.key, text_key.label, text_key.tooltip, { edit },
+			[edit]() { return edit->text().trimmed(); },
+			[edit](const QString& value) { edit->setText(value.trimmed()); return !value.trimmed().isEmpty(); },
+			[edit]() { edit->clear(); }
+		);
+	}
+	m_layout = m_main_layout;
+	m_row = m_main_row;
+
+	reset();
+}
+
+void SchedulerTaskForm::addField(const QString& key, const QString& label, const QString& tooltip, QList<QWidget*> widgets,
+	std::function<QString()> format, std::function<bool(const QString&)> parse, std::function<void()> reset) {
+	Field field;
+	field.key = key;
+	field.format = format;
+	field.parse = parse;
+	field.reset = reset;
+	field.widgets = widgets;
+
+	/* A null widget starts a new line of the field. The lines of all fields share the columns:
+	   a value, a join (a word or a check box such as "every"), a value, then the buttons. A
+	   missing value or join leaves its column empty, a text spans the columns of the values. */
+	const int spacing = 4;
+	QWidget *row = nullptr;
+	QHBoxLayout *row_layout = nullptr;
+	bool expect_value = true;
+	auto new_row = [&]() {
+		if (row_layout) row_layout->addStretch();
+		row = new QWidget();
+		row_layout = new QHBoxLayout(row);
+		row_layout->setContentsMargins(0, 0, 0, 0);
+		row_layout->setSpacing(spacing);
+		field.rows.append(row);
+		expect_value = true;
+	};
+	new_row();
+	field.widgets.clear();
+	for (QWidget *widget : widgets) {
+		if (widget == nullptr) {
+			new_row();
+			continue;
+		}
+		// the names let the tests find the values of a field
+		if (widget->objectName().isEmpty()) widget->setObjectName(QString("TaskField_%1_%2").arg(key).arg(field.widgets.size()));
+		field.widgets.append(widget);
+		connectChanged(widget);
+		if (qobject_cast<QToolButton*>(widget)) {
+			row_layout->addWidget(widget);
+			continue;
+		}
+		bool is_join = qobject_cast<QCheckBox*>(widget) || qobject_cast<QLabel*>(widget);
+		if (is_join == expect_value) {
+			// the empty column, the layout adds no spacing next to a spacing
+			row_layout->addSpacing((expect_value ? m_value_width : m_join_width) + spacing);
+			expect_value = !expect_value;
+		}
+		QLineEdit *text = qobject_cast<QLineEdit*>(widget);
+		if (text && !qobject_cast<QLineEditSG*>(widget)) {
+			widget->setFixedWidth(2 * m_value_width + m_join_width + 2 * spacing);
+		} else {
+			widget->setFixedWidth(is_join ? m_join_width : m_value_width);
+		}
+		if (QLabel *word = qobject_cast<QLabel*>(widget)) word->setAlignment(Qt::AlignCenter);
+		row_layout->addWidget(widget);
+		expect_value = !expect_value;
+	}
+	row_layout->addStretch();
+
+	if (key == "task") {
+		QLabel *name_label = new QLabel(label + ":");
+		name_label->setStyleSheet("font-weight: bold;");
+		name_label->setToolTip(tooltip);
+		m_layout->addWidget(name_label, m_row, 0);
+	} else {
+		field.enable = new QCheckBox(label);
+		field.enable->setObjectName("TaskField_" + key);
+		field.enable->setToolTip(QString("@%1: %2\nUnchecked: not set, the scheduler uses its default").arg(key, tooltip));
+		connect(field.enable, &QCheckBox::toggled, this, [this, key]() {
+			updateEnabled();
+			if (!m_loading) emit changed();
+			if (key == "target") emitTargetChanged();
+		});
+		m_layout->addWidget(field.enable, m_row, 0);
+	}
+	for (QWidget *line : field.rows) {
+		line->setToolTip(QString("@%1: %2").arg(key, tooltip));
+		m_layout->addWidget(line, m_row++, 1);
+	}
+	m_fields.append(field);
+}
+
+void SchedulerTaskForm::connectChanged(QWidget *widget) {
+	auto notify = [this]() { if (!m_loading) emit changed(); };
+	if (QLineEdit *edit = qobject_cast<QLineEdit*>(widget)) {
+		connect(edit, &QLineEdit::textEdited, this, notify);
+	} else if (QSpinBox *spin = qobject_cast<QSpinBox*>(widget)) {
+		connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this, notify);
+	} else if (QDoubleSpinBox *spin = qobject_cast<QDoubleSpinBox*>(widget)) {
+		connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, notify);
+	} else if (QComboBox *box = qobject_cast<QComboBox*>(widget)) {
+		connect(box, QOverload<int>::of(&QComboBox::currentIndexChanged), this, notify);
+	} else if (QCheckBox *check = qobject_cast<QCheckBox*>(widget)) {
+		connect(check, &QCheckBox::toggled, this, notify);
+	} else if (QDateTimeEdit *edit = qobject_cast<QDateTimeEdit*>(widget)) {
+		connect(edit, &QDateTimeEdit::dateTimeChanged, this, notify);
+	}
+}
+
+SchedulerTaskForm::Field *SchedulerTaskForm::field(const QString& key) {
+	for (Field& field : m_fields) {
+		if (field.key == key) return &field;
+	}
+	return nullptr;
+}
+
+const SchedulerTaskForm::Field *SchedulerTaskForm::field(const QString& key) const {
+	for (const Field& field : m_fields) {
+		if (field.key == key) return &field;
+	}
+	return nullptr;
+}
+
+void SchedulerTaskForm::updateEnabled() {
+	for (Field& field : m_fields) {
+		bool on = !m_readOnly && (field.enable == nullptr || field.enable->isChecked());
+		if (field.enable) {
+			field.enable->setEnabled(!m_readOnly);
+		}
+		for (QWidget *row : field.rows) {
+			for (QWidget *child : row->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+				child->setEnabled(on);
+			}
+		}
+	}
+	// a hook task has none of the scheduling keys
+	if (isHook()) {
+		for (const QString& key : hookRejectedKeys()) {
+			Field *f = field(key);
+			if (!f) continue;
+			if (f->enable) f->enable->setEnabled(false);
+			for (QWidget *row : f->rows) {
+				for (QWidget *child : row->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+					child->setEnabled(false);
+				}
+			}
+		}
+	}
+	// the dependent parts of composite values
+	m_priority_level->setEnabled(m_priority_level->isEnabled() && m_priority_class->currentText() != "urgent" && m_priority_class->currentText() != "hook");
+	m_window_start->setEnabled(m_window_start->isEnabled() && m_window_has_start->isChecked());
+	m_window_end->setEnabled(m_window_end->isEnabled() && m_window_has_end->isChecked());
+	for (QCheckBox *option : findChildren<QCheckBox*>()) {
+		// "width", "every" and "after" switch the spin box that follows them in their row
+		QWidget *row = option->parentWidget();
+		if (row == this || row == nullptr) continue;
+		QHBoxLayout *layout = qobject_cast<QHBoxLayout*>(row->layout());
+		if (!layout || option == m_window_has_start || option == m_window_has_end) continue;
+		int index = layout->indexOf(option);
+		if (index >= 0 && index + 1 < layout->count()) {
+			QWidget *next = layout->itemAt(index + 1)->widget();
+			if (next) next->setEnabled(next->isEnabled() && option->isChecked());
+		}
+	}
+}
+
+void SchedulerTaskForm::reset() {
+	m_loading = true;
+	for (Field& field : m_fields) {
+		field.reset();
+		if (field.enable) field.enable->setChecked(false);
+	}
+	m_loaded.clear();
+	m_order.clear();
+	m_loading = false;
+	updateEnabled();
+}
+
+void SchedulerTaskForm::keepHookKeys() {
+	m_kept.clear();
+	m_kept_order.clear();
+	m_kept_level = -1;
+	if (!isHook()) {
+		return;
+	}
+	m_kept_level = m_priority_level->value();
+	for (const QString& key : hookRejectedKeys()) {
+		const Field *f = field(key);
+		if (!f || !f->enable) continue;
+		KeptKey kept;
+		kept.key = key;
+		kept.checked = f->enable->isChecked();
+		kept.value = f->format();
+		kept.loaded = m_loaded.contains(key);
+		if (kept.loaded) kept.loaded_value = m_loaded.value(key);
+		m_kept.append(kept);
+	}
+	m_kept_order = m_order;
+}
+
+bool SchedulerTaskForm::setHeader(const QList<QPair<QString, QString>>& header, QString *error, bool restoreKept) {
+	if (!restoreKept) {
+		m_kept.clear();
+		m_kept_order.clear();
+		m_kept_level = -1;
+	}
+	reset();
+	m_loading = true;
+	QString problem;
+	for (const auto& entry : header) {
+		Field *f = field(entry.first);
+		if (f == nullptr) {
+			problem = QString("@%1 is not a known key").arg(entry.first);
+			break;
+		}
+		if (!f->parse(entry.second)) {
+			problem = QString("@%1 %2 can not be shown").arg(entry.first, entry.second);
+			break;
+		}
+		if (f->enable) f->enable->setChecked(true);
+		m_loaded[entry.first] = qMakePair(entry.second, f->format());
+		m_order.append(entry.first);
+	}
+	m_loading = false;
+	if (problem.isEmpty() && isHook()) {
+		for (const QString& key : hookRejectedKeys()) {
+			const Field *f = field(key);
+			if (f && f->enable && f->enable->isChecked()) {
+				problem = QString("@priority hook does not take @%1").arg(key);
+				break;
+			}
+		}
+	}
+	if (!problem.isEmpty()) {
+		reset();
+		if (error) *error = problem;
+		return false;
+	}
+	if (restoreKept && isHook()) {
+		m_loading = true;
+		if (m_kept_level >= 0) m_priority_level->setValue(m_kept_level);
+		for (const KeptKey& kept : m_kept) {
+			Field *f = field(kept.key);
+			if (!f || !f->parse(kept.value)) continue;
+			f->enable->setChecked(kept.checked);
+			if (kept.loaded) m_loaded[kept.key] = kept.loaded_value;
+			if (kept.checked && !m_order.contains(kept.key)) {
+				// at its place among the keys it followed before
+				int at = m_kept_order.indexOf(kept.key);
+				int insert = m_order.size();
+				for (int i = at + 1; at >= 0 && i < m_kept_order.size(); i++) {
+					int next = m_order.indexOf(m_kept_order[i]);
+					if (next >= 0) {
+						insert = next;
+						break;
+					}
+				}
+				m_order.insert(insert, kept.key);
+			}
+		}
+		m_loading = false;
+	}
+	updateEnabled();
+	return true;
+}
+
+QList<QPair<QString, QString>> SchedulerTaskForm::header() const {
+	QList<QPair<QString, QString>> header;
+	QStringList order = m_order;
+	bool hook = isHook();
+	for (const QString& key : SchedulerTask::knownKeys()) {
+		if (!order.contains(key)) order.append(key);
+	}
+	for (const QString& key : order) {
+		if (hook && hookRejectedKeys().contains(key)) continue;
+		const Field *f = field(key);
+		if (f == nullptr || (f->enable && !f->enable->isChecked())) continue;
+		QString value = f->format();
+		if (m_loaded.contains(key) && m_loaded[key].second == value) {
+			value = m_loaded[key].first;
+		}
+		if (key != "task" && value.isEmpty()) continue;
+		header.append(qMakePair(key, value));
+	}
+	return header;
+}
+
+QString SchedulerTaskForm::taskName() const {
+	return m_name->text().trimmed();
+}
+
+void SchedulerTaskForm::setTaskName(const QString& name) {
+	m_name->setText(name);
+}
+
+void SchedulerTaskForm::emitTargetChanged() {
+	if (!m_loading && hasTarget() && !m_target_ra->text().trimmed().isEmpty() && !m_target_dec->text().trimmed().isEmpty()) {
+		emit targetChanged();
+	}
+}
+
+bool SchedulerTaskForm::preciseGoto() const {
+	return m_precise_goto->isChecked();
+}
+
+double SchedulerTaskForm::preciseExposure() const {
+	return m_precise_exposure->value();
+}
+
+void SchedulerTaskForm::setGoto(bool precise, double exposure) {
+	bool loading = m_loading;
+	m_loading = true;
+	m_precise_goto->setChecked(precise);
+	if (precise) m_precise_exposure->setValue(exposure);
+	m_loading = loading;
+	updateEnabled();
+}
+
+bool SchedulerTaskForm::hasTarget() const {
+	const Field *f = field("target");
+	return f && f->enable->isChecked();
+}
+
+bool SchedulerTaskForm::isHook() const {
+	const Field *f = field("priority");
+	return f && f->enable && f->enable->isChecked() && m_priority_class->currentText() == "hook";
+}
+
+const QStringList& SchedulerTaskForm::hookRejectedKeys() {
+	static const QStringList keys = {
+		"repeat", "retry", "enabled", "window", "altitude", "airmass", "ha", "moon", "illumination", "twilight", "preempted",
+		"transparency", "sky", "seeing", "conditions"
+	};
+	return keys;
+}
+
+void SchedulerTaskForm::setReadOnly(bool readOnly) {
+	m_readOnly = readOnly;
+	updateEnabled();
+}

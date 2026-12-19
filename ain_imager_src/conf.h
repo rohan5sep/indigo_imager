@@ -41,7 +41,7 @@
 #define AIN_INDIGO_LOG_NAME_FORMAT "ain_indigo_%s.log"
 #define DEFAULT_OBJECT_NAME "unknown"
 
-#define AIN_USERS_GUIDE_URL "https://github.com/indigo-astronomy/indigo_imager/blob/master/ain_users_guide/ain_v2_users_guide.md"
+#define AIN_USERS_GUIDE_URL "https://github.com/indigo-astronomy/indigo_imager/blob/master/ain_users_guide/ain_v4_users_guide.md"
 
 #define AIN_SEQUENCE_NAME "AinSequence"
 
@@ -152,9 +152,11 @@ typedef struct {
 	int guider_plot_mode;   // 0 = Graph, 1 = Target, 2 = Both
 	guider_rmse_display_data guider_rmse_display;
 	char solver_agent_type; /* ain_solver_agent */
+	char scheduler_enabled; /* the Scheduler tab is shown and the Scheduler Agent is loaded */
+	char scheduler_tasks_by_state; /* the task list of the scheduler is ordered by state, not by task ID */
 	unsigned char sky_map_hidden_layers; /* SkyMapView::Layer bits, 0 shows all */
 	unsigned char sky_map_image_opacity; /* percent, 0 for the default */
-	char unused[88];
+	char unused[86];
 } conf_t;
 
 extern conf_t conf;

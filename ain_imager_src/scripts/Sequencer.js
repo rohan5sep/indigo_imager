@@ -15,6 +15,13 @@ function Sequence(name) {
 	this.recovery_point_index = 0;
 	this.progress = 0;
 	this.exposure = 0;
+	// counted by the builders for estimate()
+	this.frames = 0;
+	this.operations = 0;
+	// slow steps counted per type, the caller multiplies each count by its own average duration
+	this.slow = { FOCUS: 0, PRECISE_GOTO: 0, SLEW: 0, SYNC_CENTER: 0, PARK: 0, HOME: 0, DOME_SLEW: 0, DOME_PARK: 0, DOME_OPEN: 0, DOME_CLOSE: 0, CALIBRATE_GUIDING: 0, COOLER: 0, FILTER_CHANGE: 0, ROTATOR_GOTO: 0 };
+	this.waits = 0;
+	this.unknown_duration = false;
 	this.sequence = [];
 	this.reset_loop_content_state = true;
 	this.warn_break_at_12 = true;
@@ -53,7 +60,11 @@ function sequencer_is_solver_agent(agent) {
 }
 
 // the solver agent selected when the sequence started may have been replaced since, e.g. before a meridian flip enabled by a finished sequence; null if no solver agent is loaded
+// the solver agent set by the owner of the sequencer is used without a fallback to another one
 function sequencer_loaded_solver_agent(solver_agent, imager_agent) {
+	if (indigo_sequencer_owner != null && indigo_sequencer_owner.solver != "") {
+		return sequencer_is_solver_agent(indigo_sequencer_owner.solver) ? indigo_sequencer_owner.solver : null;
+	}
 	if (sequencer_is_solver_agent(solver_agent)) {
 		return solver_agent;
 	}
@@ -109,10 +120,12 @@ Sequence.prototype.recovery_point = function() {
 };
 
 Sequence.prototype.wait = function(delay) {
+	this.waits += delay;
 	this.sequence.push({ execute: 'wait(' + delay + ',' + false + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.wait_until = function(time) {
+	this.unknown_duration = true;
 	var estimated_delay = (typeof time === 'string') ? indigo_utc_to_delay(time) : indigo_time_to_delay(time);
 	if (this.warn_wait_until_12 && estimated_delay > 12 * 60 * 60) {
 		indigo_send_message("Possible error - 'wait_until' will block for more than 12 hours!");
@@ -152,10 +165,12 @@ Sequence.prototype.break_at_ha = function(limit) {
 };
 
 Sequence.prototype.wait_until_solar_altitude_below = function(limit) {
+	this.unknown_duration = true;
 	this.sequence.push({ execute: 'wait_until_solar_altitude_below(' + limit + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.wait_until_target_altitude_above = function(limit, ra, dec) {
+	this.unknown_duration = true;
 	this.sequence.push({ execute: 'wait_until_target_altitude_above(' + ra + ',' + dec + ',' + limit + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
@@ -292,6 +307,7 @@ Sequence.prototype.select_iso = function(iso) {
 };
 
 Sequence.prototype.enable_cooler = function(temperature) {
+	this.slow.COOLER++;
 	this.sequence.push({ execute: 'select_cooler("ON")', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_temperature(' + temperature + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
@@ -313,11 +329,11 @@ Sequence.prototype.disable_dithering = function() {
 Sequence.prototype.enable_meridian_flip = function(use_solver, time) {
 	this.sequence.push({ execute: 'set_use_solver(' + use_solver + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_pause_after_transit(' + time + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
-	this.sequence.push({ execute: 'set_imager_feature("PAUSE_AFTER_TRANSIT", true)', step: this.step++, progress: this.progress++, exposure: this.exposure });
+	this.sequence.push({ execute: 'set_meridian_flip(true)', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.disable_meridian_flip = function() {
-	this.sequence.push({ execute: 'set_imager_feature("PAUSE_AFTER_TRANSIT", false)', step: this.step++, progress: this.progress++, exposure: this.exposure });
+	this.sequence.push({ execute: 'set_meridian_flip(false)', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.enable_filter_offsets = function() {
@@ -337,11 +353,18 @@ Sequence.prototype.remove_fits_header = function(keyword) {
 };
 
 Sequence.prototype.select_filter = function(filter) {
+	this.slow.FILTER_CHANGE++;
 	this.sequence.push({ execute: 'select_filter(' + sequencer_string(filter) + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
+// changes CCD_LOCAL_MODE.DIR, the storage root of the Imager Agent; under an owner, e.g. the Scheduler Agent, a step that changes it warns that frames saved there drop out of the download list once DIR changes again
 Sequence.prototype.set_directory = function(directory) {
 	this.sequence.push({ execute: 'set_local_mode(' + sequencer_string(directory) + ',null,null)', step: this.step++, progress: this.progress++, exposure: this.exposure });
+};
+
+// sets CCD_LOCAL_MODE.SUBDIR, a folder template relative to DIR with the placeholders of the file name template, "" saves into DIR again
+Sequence.prototype.set_subdirectory = function(template) {
+	this.sequence.push({ execute: 'set_local_mode(null,null,null,' + sequencer_string(template) + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.set_file_template = function(template) {
@@ -382,6 +405,7 @@ Sequence.prototype.capture_batch = function(p1, p2, p3) {
 	this.sequence.push({ execute: 'set_upload_mode("BOTH")', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'capture_batch()', step: this.step++, progress: this.progress++, exposure: this.exposure });
 	this.exposure += exposure * count;
+	this.frames += count;
 };
 
 Sequence.prototype.capture_stream = function(p1, p2, p3) {
@@ -405,6 +429,7 @@ Sequence.prototype.capture_stream = function(p1, p2, p3) {
 	this.sequence.push({ execute: 'set_upload_mode("BOTH")', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'start_imager_process("STREAMING")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 	this.exposure += exposure * count;
+	this.frames += count;
 };
 
 Sequence.prototype.set_manual_focuser_mode = function() {
@@ -416,6 +441,7 @@ Sequence.prototype.set_automatic_focuser_mode = function() {
 }
 
 Sequence.prototype.focus = function(exposure) {
+	this.slow.FOCUS++;
 	this.sequence.push({ execute: 'save_batch()', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_batch(1, ' + exposure + ', 0)', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'focus(false)', step: this.step, progress: this.progress++, exposure: this.exposure });
@@ -423,6 +449,7 @@ Sequence.prototype.focus = function(exposure) {
 };
 
 Sequence.prototype.focus_ignore_failure = function(exposure) {
+	this.slow.FOCUS++;
 	this.sequence.push({ execute: 'save_batch()', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_batch(1, ' + exposure + ', 0)', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'focus(true)', step: this.step, progress: this.progress++, exposure: this.exposure });
@@ -439,19 +466,23 @@ Sequence.prototype.set_focuser_position = function(position) {
 };
 
 Sequence.prototype.slew = function(ra, dec) {
+	this.slow.SLEW++;
 	this.sequence.push({ execute: 'set_coordinates(' + ra + ',' + dec + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'start_mount_process("SLEW")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.park = function() {
+	this.slow.PARK++;
 	this.sequence.push({ execute: 'start_mount_process("PARK")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.unpark = function() {
+	this.operations++;
 	this.sequence.push({ execute: 'start_mount_process("UNPARK")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.home = function() {
+	this.slow.HOME++;
 	this.sequence.push({ execute: 'start_mount_process("HOME")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
@@ -464,23 +495,28 @@ Sequence.prototype.disable_tracking = function() {
 };
 
 Sequence.prototype.dome_slew = function(az) {
+	this.slow.DOME_SLEW++;
 	this.sequence.push({ execute: 'set_dome_goto()', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'dome_slew(' + az + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.dome_park = function() {
+	this.slow.DOME_PARK++;
 	this.sequence.push({ execute: 'start_mount_process("DOME_PARK")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.dome_unpark = function() {
+	this.operations++;
 	this.sequence.push({ execute: 'start_mount_process("DOME_UNPARK")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.dome_open = function() {
+	this.slow.DOME_OPEN++;
 	this.sequence.push({ execute: 'start_mount_process("DOME_OPEN")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.dome_close = function() {
+	this.slow.DOME_CLOSE++;
 	this.sequence.push({ execute: 'start_mount_process("DOME_CLOSE")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
@@ -545,6 +581,7 @@ Sequence.prototype.wait_for_gps = function() {
 };
 
 Sequence.prototype.calibrate_guiding = function(exposure, step) {
+	this.slow.CALIBRATE_GUIDING++;
 	if (exposure != undefined) {
 		this.sequence.push({ execute: 'set_guider_exposure(' + exposure + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	}
@@ -555,6 +592,7 @@ Sequence.prototype.calibrate_guiding = function(exposure, step) {
 };
 
 Sequence.prototype.start_guiding = function(exposure) {
+	this.operations++;
 	if (exposure != undefined) {
 		this.sequence.push({ execute: 'set_guider_exposure(' + exposure + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	}
@@ -563,6 +601,7 @@ Sequence.prototype.start_guiding = function(exposure) {
 
 // TO BE REMOVED IN FUTURE RELEASE - USE start_guiding() INSTEAD
 Sequence.prototype.start_guiding_exposure = function(exposure) {
+	this.operations++;
 	this.sequence.push({ execute: 'set_guider_exposure(' + exposure + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'start_guiding()', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
@@ -576,6 +615,7 @@ Sequence.prototype.clear_guider_selection = function() {
 };
 
 Sequence.prototype.sync_center = function(exposure) {
+	this.slow.SYNC_CENTER++;
 	this.sequence.push({ execute: 'set_solver_exposure(' + exposure + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'start_astrometry_process("CENTER")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
@@ -585,23 +625,137 @@ Sequence.prototype.set_solver_filter = function(filter) {
 };
 
 Sequence.prototype.precise_goto = function(exposure, ra, dec) {
+	this.slow.PRECISE_GOTO++;
 	this.sequence.push({ execute: 'set_solver_exposure(' + exposure + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_solver_target(' + ra + ', ' + dec + ')', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'start_astrometry_process("PRECISE_GOTO")', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
 Sequence.prototype.set_rotator_angle = function(value) {
+	this.slow.ROTATOR_GOTO++;
 	this.sequence.push({ execute: 'set_rotator_goto()', step: this.step, progress: this.progress++, exposure: this.exposure });
 	this.sequence.push({ execute: 'set_rotator_angle(' + value + ')', step: this.step++, progress: this.progress++, exposure: this.exposure });
 };
 
+// counts for a duration estimate of the built sequence, the caller adds its own overheads; slow holds the counts of the slow steps by type, operations the other equipment steps
+Sequence.prototype.estimate = function() {
+	var slow = {};
+	for (var type in this.slow) {
+		slow[type] = this.slow[type];
+	}
+	return { exposure: this.exposure, frames: this.frames, operations: this.operations, slow: slow, waits: this.waits, unknown: this.unknown_duration };
+};
+
+// with an owner the agents of the owner are used, the requested ones are ignored with one warning; a running sequence keeps its agents
 Sequence.prototype.start = function(imager_agent, mount_agent, guider_agent) {
-	indigo_sequencer.devices[IMAGER_AGENT] = imager_agent == undefined ? "Imager Agent" : imager_agent;
-	indigo_sequencer.devices[MOUNT_AGENT] = mount_agent == undefined ? "Mount Agent" : mount_agent;
-	indigo_sequencer.devices[GUIDER_AGENT] = guider_agent == undefined ? "Guider Agent" : guider_agent;
-	indigo_sequencer.devices[SOLVER_AGENT] = sequencer_solver_agent(indigo_sequencer.devices[IMAGER_AGENT]);
+	var owner = indigo_sequencer_owner;
+	if (owner == null) {
+		indigo_sequencer.devices[IMAGER_AGENT] = imager_agent == undefined ? "Imager Agent" : imager_agent;
+		indigo_sequencer.devices[MOUNT_AGENT] = mount_agent == undefined ? "Mount Agent" : mount_agent;
+		indigo_sequencer.devices[GUIDER_AGENT] = guider_agent == undefined ? "Guider Agent" : guider_agent;
+		indigo_sequencer.devices[SOLVER_AGENT] = sequencer_solver_agent(indigo_sequencer.devices[IMAGER_AGENT]);
+	} else if (indigo_sequencer.sequence == null) {
+		var requested = [ [ "imager", imager_agent, owner.imager ], [ "mount", mount_agent, owner.mount ], [ "guider", guider_agent, owner.guider ] ];
+		var parts = [];
+		for (var i = 0; i < requested.length; i++) {
+			if (requested[i][1] != undefined && String(requested[i][1]) != requested[i][2]) {
+				parts.push(requested[i][0] + " agent '" + requested[i][1] + "' ignored, '" + requested[i][2] + "' is used");
+			}
+		}
+		if (parts.length > 0) {
+			indigo_send_message("Sequence '" + this.name + "': " + parts.join("; ") + " (agents of " + owner.name + ")");
+		}
+		indigo_sequencer_apply_owner();
+		indigo_sequencer_publish_owner();
+	}
 	indigo_sequencer.start(this.sequence, this.name, this.progress, this.exposure);
 };
+
+// MARK: Library reload
+
+// clients send the library before every script they run; a reload keeps a running sequence and an enabled flip,
+// the objects defined below replace them only when they are idle
+var indigo_sequencer_running = typeof indigo_sequencer !== "undefined" && indigo_sequencer != null && indigo_sequencer.sequence != null ? indigo_sequencer : null;
+var indigo_flipper_enabled = typeof indigo_flipper !== "undefined" && indigo_flipper != null && indigo_event_handlers.indigo_flipper === indigo_flipper ? indigo_flipper : null;
+
+// MARK: Meridian flip settings
+
+// published by MERIDIAN_FLIP and used by the flip, kept by a reload like the Imager Agent keeps the flip enabled;
+// use_solver is the published USE_SOLVER (0 = no solver), solver_exposure the exposure the flip sets before recentering (0 = the solver's current one)
+var indigo_meridian_flip = typeof indigo_meridian_flip !== "undefined" && indigo_meridian_flip != null ? indigo_meridian_flip : { enabled: false, use_solver: 0, solver_exposure: 0, offset: 0 };
+
+function indigo_meridian_flip_items() {
+	return { ENABLED: indigo_meridian_flip.enabled ? 1 : 0, USE_SOLVER: indigo_meridian_flip.use_solver, OFFSET: indigo_meridian_flip.offset };
+}
+
+// MARK: Sequencer owner
+
+// the client that controls the agents of the sequencer, e.g. { name: "Scheduler Agent", imager: "...", mount: "...", guider: "...", solver: "" } with "" for an automatic solver;
+// kept by a reload like the running sequence and the flip, null when the sequencer is free; published by SEQUENCER_OWNER
+var indigo_sequencer_owner = typeof indigo_sequencer_owner !== "undefined" && indigo_sequencer_owner != null ? indigo_sequencer_owner : null;
+
+// the DIR of a camera without CCD_LOCAL_MODE.SUBDIR before set_subdirectory() appended a folder to it, and the DIR it set, e.g. { agent: "Imager Agent", root: "/data/", dir: "/data/M31/" };
+// kept by a reload, so that the folder of the next task replaces that of the previous one instead of nesting in it
+var indigo_sequencer_subdir_fallback = typeof indigo_sequencer_subdir_fallback !== "undefined" ? indigo_sequencer_subdir_fallback : null;
+
+// true when two folders differ at most in a trailing separator, '/' or '\', e.g. "/data" and "/data/" as the CCD driver stores DIR
+function sequencer_same_directory(a, b) {
+	return a != null && b != null && String(a).replace(/[\/\\]+$/, "") == String(b).replace(/[\/\\]+$/, "");
+}
+
+// the values of SEQUENCER_OWNER last published, as JSON
+var indigo_sequencer_owner_published = null;
+
+// the solver is the one set by the owner, otherwise the one selected automatically (given, or that of the sequencer)
+function indigo_sequencer_owner_items(solver) {
+	var owner = indigo_sequencer_owner;
+	if (owner == null) {
+		return { OWNER: "", IMAGER: "", MOUNT: "", GUIDER: "", SOLVER: "" };
+	}
+	return { OWNER: owner.name, IMAGER: owner.imager, MOUNT: owner.mount, GUIDER: owner.guider, SOLVER: owner.solver != "" ? owner.solver : String(solver == undefined ? indigo_sequencer.devices[SOLVER_AGENT] : solver) };
+}
+
+function indigo_sequencer_publish_owner(solver) {
+	var items = indigo_sequencer_owner_items(solver);
+	var text = JSON.stringify(items);
+	if (text != indigo_sequencer_owner_published) {
+		indigo_sequencer_owner_published = text;
+		indigo_update_text_property(indigo_sequencer.devices[SCRIPTING_AGENT], "SEQUENCER_OWNER", items, "Ok");
+	}
+}
+
+// the agents of the owner become the agents of the sequencer, which must not run a sequence
+function indigo_sequencer_apply_owner() {
+	var owner = indigo_sequencer_owner;
+	if (owner != null) {
+		indigo_sequencer.devices[IMAGER_AGENT] = owner.imager;
+		indigo_sequencer.devices[MOUNT_AGENT] = owner.mount;
+		indigo_sequencer.devices[GUIDER_AGENT] = owner.guider;
+		indigo_sequencer.devices[SOLVER_AGENT] = owner.solver != "" ? owner.solver : sequencer_solver_agent(owner.imager);
+	}
+}
+
+// called by a client which controls the sequencer, e.g. the Scheduler Agent; every sequence started afterwards runs on its agents
+function indigo_sequencer_take(owner) {
+	var previous = indigo_sequencer_owner != null ? indigo_sequencer_owner.name : "";
+	indigo_sequencer_owner = { name: String(owner.name), imager: String(owner.imager), mount: String(owner.mount), guider: String(owner.guider), solver: owner.solver == undefined || owner.solver == null ? "" : String(owner.solver) };
+	if (indigo_sequencer.sequence == null) {
+		indigo_sequencer_apply_owner();
+	}
+	indigo_sequencer_publish_owner();
+	if (previous != indigo_sequencer_owner.name) {
+		indigo_send_message("The sequencer is controlled by " + indigo_sequencer_owner.name);
+	}
+}
+
+// releases the sequencer only when it is controlled by the named client; the agents of the sequencer stay as they are
+function indigo_sequencer_release(name) {
+	if (indigo_sequencer_owner != null && indigo_sequencer_owner.name == name) {
+		indigo_sequencer_owner = null;
+		indigo_sequencer_publish_owner();
+		indigo_send_message("The sequencer is released by " + name);
+	}
+}
 
 // MARK: Flipper object
 
@@ -615,6 +769,7 @@ var indigo_flipper = {
 	resume_guiding: false,
 	resume_ha_limit: false,
 	use_solver: false,
+	solver_exposure: 0,
 	state: "Ok",
 
 	on_update: function(property) {
@@ -668,7 +823,11 @@ var indigo_flipper = {
 						return;
 					}
 					this.devices[SOLVER_AGENT] = solver_agent;
+					indigo_sequencer_publish_owner(solver_agent);
 					this.waiting_for_sync_and_center = true;
+					if (this.solver_exposure > 0) {
+						indigo_change_number_property(this.devices[SOLVER_AGENT], "AGENT_PLATESOLVER_EXPOSURE", { EXPOSURE: this.solver_exposure });
+					}
 					indigo_change_switch_property(this.devices[SOLVER_AGENT], "AGENT_START_PROCESS", { CENTER: true});
 					indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "FLIPPER_STATE", { WAITING_FOR_TRANSIT: this.waiting_for_transit, WAITING_FOR_SLEW: this.waiting_for_slew, WAITING_FOR_SYNC_AND_CENTER: this.waiting_for_sync_and_center, WAITING_FOR_GUIDING: this.waiting_for_guiding, WAITING_FOR_SETTLE_DOWN: this.waiting_for_settle_down, RESUME_GUIDING: this.resume_guiding, USE_SOLVER: this.use_solver }, this.state = "Busy");
 				} else if (this.resume_guiding) {
@@ -737,9 +896,10 @@ var indigo_flipper = {
 		indigo_sequencer.flip_failed(message);
 	},
 
-	start: function(use_solver) {
+	start: function(use_solver, solver_exposure) {
 		var guider_agent = indigo_devices[this.devices[GUIDER_AGENT]];
 		indigo_flipper.use_solver = use_solver;
+		indigo_flipper.solver_exposure = solver_exposure;
 		indigo_event_handlers.indigo_flipper = indigo_flipper;
 		this.waiting_for_transit = false;
 		this.waiting_for_slew = false;
@@ -747,7 +907,7 @@ var indigo_flipper = {
 		this.waiting_for_guiding = false;
 		this.waiting_for_settle_down = false;
 		indigo_send_message("Meridian flip waits for transit");
-		indigo_log("use_solver = " + this.use_solver);
+		indigo_log("use_solver = " + this.use_solver + ", solver_exposure = " + this.solver_exposure);
 		this.waiting_for_transit = true;
 		indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "FLIPPER_STATE", { WAITING_FOR_TRANSIT: this.waiting_for_transit, WAITING_FOR_SLEW: this.waiting_for_slew, WAITING_FOR_SYNC_AND_CENTER: this.waiting_for_sync_and_center, WAITING_FOR_GUIDING: this.waiting_for_guiding, WAITING_FOR_SETTLE_DOWN: this.waiting_for_settle_down, RESUME_GUIDING: this.resume_guiding, USE_SOLVER: this.use_solver }, this.state = "Busy");
 	}
@@ -785,8 +945,9 @@ var indigo_sequencer = {
 	failure_handling: 0,
 	skip_to_resume_point: false,
 	flip_failure: null,
+	failure_message: "",
+	recovery_failure: "",
 	timer_generation: 0,
-	use_solver: false,
 	paused: false,
 	capturing_batch: false,
 	batch_exposure: 0,
@@ -803,10 +964,21 @@ var indigo_sequencer = {
 		indigo_update_light_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STEP_STATE", this.step_states, "Ok");
 	},
 
+	// SEQUENCE_FAILURE.MESSAGE is the reason of the failure that ended the sequence Alert, published before that SEQUENCE_STATE update; it is empty while a sequence runs, after it finished, after an abort and after a reset
+	update_failure: function(message) {
+		this.failure_message = message;
+		indigo_update_text_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_FAILURE", { MESSAGE: message }, "Ok");
+	},
+
 	on_update: function(property) {
 		if (property.device == this.devices[IMAGER_AGENT] && property.name == "AGENT_PAUSE_PROCESS" && property.state == "Busy" && property.items.PAUSE_AFTER_TRANSIT) {
+			// with an owner the flip uses its agents, also when it was enabled by an earlier sequence
+			if (indigo_sequencer_owner != null && this.sequence == null) {
+				indigo_sequencer_apply_owner();
+				indigo_sequencer_publish_owner();
+			}
 			indigo_flipper.devices = this.devices;
-			indigo_flipper.start(this.use_solver);
+			indigo_flipper.start(indigo_meridian_flip.use_solver > 0, indigo_meridian_flip.solver_exposure);
 		} else if (this.sequence != null) {
 			if (property.device == this.wait_for_device && property.name == this.wait_for_property) {
 				indigo_log("wait_for '" + property.device + " -> " + property.name + "' -> " + property.state);
@@ -846,6 +1018,9 @@ var indigo_sequencer = {
 			if (property.name == null || property.name == "SEQUENCE_STATE") {
 				indigo_define_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", "Sequencer", "State", { STEP: this.step, PROGRESS: this.progress, PROGRESS_TOTAL: this.progress_total, EXPOSURE: this.exposure, EXPOSURE_TOTAL: this.exposure_total }, { STEP: { label: "Executing step", format: "%g", min: -1, max: 1000000, step: 1 }, PROGRESS: { label: "Progress", format: "%g", min: 0, max: 1000000, step: 1 }, PROGRESS_TOTAL: { label: "Progress total", format: "%g", min: 0, max: 1000000, step: 1 }, EXPOSURE: { label: "Exposure time elapsed", format: "%g", min: 0, max: 1000000, step: 1 }, EXPOSURE_TOTAL: { label: "Exposure time total", format: "%g", min: 0, max: 1000000, step: 1 }}, this.sequence_state, "RO");
 			}
+			if (property.name == null || property.name == "SEQUENCE_FAILURE") {
+				indigo_define_text_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_FAILURE", "Sequencer", "Failure", { MESSAGE: this.failure_message }, { MESSAGE: { label: "Reason" }}, "Ok", "RO");
+			}
 			if (property.name == null || property.name == "SEQUENCE_STEP_STATE") {
 				indigo_define_light_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STEP_STATE", "Sequencer", "Step state", this.step_states, this.step_states_defs, "Ok");
 			}
@@ -858,6 +1033,14 @@ var indigo_sequencer = {
 			if (property.name == null || property.name == "SEQUENCE_RESET") {
 				indigo_define_switch_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_RESET", "Sequencer", "Reset sequence", { RESET: false }, { RESET: { label: "Reset" }}, "Ok", "RW", "ONE_OF_MANY");
 			}
+			if (property.name == null || property.name == "SEQUENCER_OWNER") {
+				var owner_items = indigo_sequencer_owner_items();
+				indigo_sequencer_owner_published = JSON.stringify(owner_items);
+				indigo_define_text_property(this.devices[SCRIPTING_AGENT], "SEQUENCER_OWNER", "Sequencer", "Owner", owner_items, { OWNER: { label: "Owner" }, IMAGER: { label: "Imager agent" }, MOUNT: { label: "Mount agent" }, GUIDER: { label: "Guider agent" }, SOLVER: { label: "Solver agent" }}, "Ok", "RO");
+			}
+			if (property.name == null || property.name == "SEQUENCER_RELEASE") {
+				indigo_define_switch_property(this.devices[SCRIPTING_AGENT], "SEQUENCER_RELEASE", "Sequencer", "Release owner", { RELEASE: false }, { RELEASE: { label: "Release" }}, "Ok", "RW", "ONE_OF_MANY");
+			}
 			for (var i = 0; i < this.loop_level; i++) {
 				if (property.name == null || property.name == "LOOP_" + i) {
 					indigo_define_number_property(this.devices[SCRIPTING_AGENT], "LOOP_" + i, "Sequencer", "Loop " + i, { STEP: this.loop_step[i], COUNT: this.loop_count[i] }, { STEP: { label: "Loop at", format: "%g", min: 0, max: 10000, step: 1 }, COUNT: { label: "Iterations elapsed", format: "%g", min: 0, max: 10000, step: 1 }}, "Ok", "RO");
@@ -865,6 +1048,9 @@ var indigo_sequencer = {
 			}
 			if (property.name == null || property.name == "FLIPPER_STATE") {
 				indigo_define_switch_property(indigo_flipper.devices[SCRIPTING_AGENT], "FLIPPER_STATE", "Sequencer", "Flipper state", { WAITING_FOR_TRANSIT: indigo_flipper.waiting_for_transit, WAITING_FOR_SLEW: indigo_flipper.waiting_for_slew, WAITING_FOR_SYNC_AND_CENTER: indigo_flipper.waiting_for_sync_and_center, WAITING_FOR_GUIDING: indigo_flipper.waiting_for_guiding, WAITING_FOR_SETTLE_DOWN: indigo_flipper.waiting_for_settle_down, RESUME_GUIDING: indigo_flipper.resume_guiding, USE_SOLVER: indigo_flipper.use_solver }, { WAITING_FOR_TRANSIT: { label: "Waiting for transit" }, WAITING_FOR_SLEW: { label: "Waiting for slew" }, WAITING_FOR_SYNC_AND_CENTER: { label: "Waiting for sync & center" }, WAITING_FOR_GUIDING: { label: "Waiting for guiding" }, WAITING_FOR_SETTLE_DOWN: { label: "Waiting for settle down" }, RESUME_GUIDING: { label: "Resume guiding" }, USE_SOLVER: { label: "Use solver" }}, indigo_flipper.state, "RO", "AnyOfMany");
+			}
+			if (property.name == null || property.name == "MERIDIAN_FLIP") {
+				indigo_define_number_property(this.devices[SCRIPTING_AGENT], "MERIDIAN_FLIP", "Sequencer", "Meridian flip", indigo_meridian_flip_items(), { ENABLED: { label: "Enabled", format: "%g", min: 0, max: 1, step: 1 }, USE_SOLVER: { label: "Use solver (exposure s)", format: "%g", min: 0, max: 60, step: 0 }, OFFSET: { label: "Offset to meridian (h)", format: "%g", min: -2, max: 2, step: 0 }}, "Ok", "RO");
 			}
 		}
 	},
@@ -908,6 +1094,8 @@ var indigo_sequencer = {
 			} else if (property.name == "SEQUENCE_RESET") {
 				if (property.items.RESET) {
 					this.step = -1;
+					this.recovery_failure = "";
+					this.update_failure("");
 					indigo_update_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", { STEP: this.step }, this.sequence_state = "Ok");
 					this.paused = false;
 					indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_PAUSE_PROCESS", { PAUSE_WAIT: false }, this.pause_state = "Ok");
@@ -919,6 +1107,20 @@ var indigo_sequencer = {
 					this.step_states_defs = {};
 					indigo_redefine_light_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STEP_STATE", "Sequencer", "Step state", this.step_states, this.step_states_defs, "Ok");
 					indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_RESET", { RESET: false }, "Ok");
+				}
+			} else if (property.name == "SEQUENCER_RELEASE") {
+				if (property.items.RELEASE) {
+					// a running sequence keeps its agents, the sequences started afterwards use the agents they ask for
+					if (indigo_sequencer_owner != null) {
+						var owner_name = indigo_sequencer_owner.name;
+						indigo_sequencer_owner = null;
+						indigo_sequencer_publish_owner();
+						indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "SEQUENCER_RELEASE", { RELEASE: false }, "Ok");
+						indigo_send_message("The sequencer was released from " + owner_name + " by hand");
+					} else {
+						indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "SEQUENCER_RELEASE", { RELEASE: false }, "Alert");
+						indigo_send_message("The sequencer has no owner");
+					}
 				}
 			}
 		}
@@ -940,7 +1142,8 @@ var indigo_sequencer = {
 		}
 	},
 
-	abort: function() {
+	// the reason is given only by a failed meridian flip which aborts the sequence, an abort by AGENT_ABORT_PROCESS has none
+	abort: function(reason) {
 		// a failed meridian flip or a pending abort timer also gets here after the sequence has ended, its result is kept then
 		var sequence_running = this.sequence != null;
 		this.timer_generation++;
@@ -976,6 +1179,7 @@ var indigo_sequencer = {
 		this.cancel_wait_timer();
 		if (sequence_running) {
 			indigo_sequencer.update_step_state(indigo_sequencer.step, "Alert");
+			this.update_failure(reason == undefined ? "" : reason);
 			indigo_update_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", { STEP: this.step, PROGRESS: this.progress, PROGRESS_TOTAL: this.progress_total, EXPOSURE: this.exposure, EXPOSURE_TOTAL: this.exposure_total }, this.sequence_state = "Alert", "Sequence aborted");
 		}
 		indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_ABORT_PROCESS", { ABORT: false }, this.abort_state = "Ok");
@@ -996,11 +1200,13 @@ var indigo_sequencer = {
 			this.flip_failure = null;
 			this.failure_handling = 0;
 			this.skip_to_recovery_point = false;
+			this.recovery_failure = "";
 			this.ignore_failure = false;
 			this.skip_to_resume_point = false;
 			this.altitude_poll = null;
 			indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_PAUSE_PROCESS", { PAUSE_WAIT: false }, this.pause_state = "Ok");
 			indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_ABORT_PROCESS", { ABORT: false }, this.abort_state = "Ok");
+			this.update_failure("");
 			indigo_update_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", { STEP: this.step, PROGRESS: this.progress, PROGRESS_TOTAL: this.progress_total, EXPOSURE: this.exposure, EXPOSURE_TOTAL: this.exposure_total }, this.sequence_state = "Busy");
 			this.name = name;
 			indigo_update_text_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_NAME", { NAME: this.name }, "Ok");
@@ -1089,6 +1295,7 @@ var indigo_sequencer = {
 					indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_PAUSE_PROCESS", { PAUSE_WAIT: false }, this.pause_state = "Ok");
 				}
 				if (this.skip_to_recovery_point) {
+					this.update_failure(this.recovery_failure);
 					indigo_update_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", { STEP: this.step, PROGRESS: this.progress, PROGRESS_TOTAL: this.progress_total, EXPOSURE: this.exposure, EXPOSURE_TOTAL: this.exposure_total }, this.sequence_state = "Alert");
 					indigo_send_message("Sequence failed, no recovery point found");
 				} else if (this.skip_to_resume_point) {
@@ -1148,6 +1355,7 @@ var indigo_sequencer = {
 	recovery_point: function(index) {
 		if (this.skip_to_recovery_point) {
 			this.skip_to_recovery_point = false;
+			this.recovery_failure = "";
 			indigo_send_message("Recovered from failure at recovery point #" + index);
 			indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
 		} else {
@@ -1324,11 +1532,11 @@ var indigo_sequencer = {
 		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
 	},
 
-	// a failed meridian flip aborts the sequence under abort_on_failure() and the agents when no sequence runs, otherwise the step during which the flip ran fails
+	// a failed meridian flip aborts the sequence under abort_on_failure(), with the flip failure as its reason, and the agents when no sequence runs, otherwise the step during which the flip ran fails
 	flip_failed: function(message) {
 		if (this.sequence == null || this.failure_handling == 0) {
 			indigo_send_message(message);
-			this.abort();
+			this.abort(message);
 			return;
 		}
 		indigo_change_switch_property(this.devices[IMAGER_AGENT], "AGENT_ABORT_PROCESS", { ABORT: true });
@@ -1352,7 +1560,9 @@ var indigo_sequencer = {
 			this.update_step_state(this.step, "Alert");
 			indigo_sequencer_set_step_timer(indigo_sequencer_next_handler, 0);
 		} else if (this.failure_handling == 1) {
+			// the reason of the end when no recovery point follows
 			this.skip_to_recovery_point = true;
+			this.recovery_failure = message;
 			this.update_step_state(this.step, "Alert");
 			indigo_sequencer_set_step_timer(indigo_sequencer_next_handler, 0);
 		} else {
@@ -1368,6 +1578,7 @@ var indigo_sequencer = {
 				this.paused = false;
 				indigo_update_switch_property(this.devices[SCRIPTING_AGENT], "AGENT_PAUSE_PROCESS", { PAUSE_WAIT: false }, this.pause_state = "Ok");
 			}
+			this.update_failure(message);
 			indigo_update_number_property(this.devices[SCRIPTING_AGENT], "SEQUENCE_STATE", { STEP: this.step, PROGRESS: this.progress, PROGRESS_TOTAL: this.progress_total, EXPOSURE: this.exposure, EXPOSURE_TOTAL: this.exposure_total }, this.sequence_state = "Alert", "Sequence failed");
 		}
 	},
@@ -1557,24 +1768,34 @@ var indigo_sequencer = {
 		this.deselect_switch("Server", "DRIVERS", name);
 	},
 
-	select_imager_agent: function(agent) {
-		this.devices[IMAGER_AGENT] = agent;
+	// with an owner the agent is not changed, a different one is ignored with a warning; an automatic solver is compared with the one selected
+	select_agent: function(index, role, agent) {
+		var owner = indigo_sequencer_owner;
+		if (owner == null) {
+			this.devices[index] = agent;
+		} else {
+			var used = index == IMAGER_AGENT ? owner.imager : index == MOUNT_AGENT ? owner.mount : index == GUIDER_AGENT ? owner.guider : owner.solver != "" ? owner.solver : this.devices[SOLVER_AGENT];
+			if (String(agent) != used) {
+				indigo_send_message("Step select_" + role + "_agent('" + agent + "') ignored, '" + used + "' of " + owner.name + " is used");
+			}
+		}
 		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
+	},
+
+	select_imager_agent: function(agent) {
+		this.select_agent(IMAGER_AGENT, "imager", agent);
 	},
 
 	select_mount_agent: function(agent) {
-		this.devices[MOUNT_AGENT] = agent;
-		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
+		this.select_agent(MOUNT_AGENT, "mount", agent);
 	},
 
 	select_guider_agent: function(agent) {
-		this.devices[GUIDER_AGENT] = agent;
-		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
+		this.select_agent(GUIDER_AGENT, "guider", agent);
 	},
 
 	select_solver_agent: function(agent) {
-		this.devices[SOLVER_AGENT] = agent;
-		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
+		this.select_agent(SOLVER_AGENT, "solver", agent);
 	},
 
 	// the solver agent selected by start() or select_solver_agent() is used while it is loaded, otherwise another loaded one is selected again
@@ -1582,6 +1803,9 @@ var indigo_sequencer = {
 		var agent = sequencer_loaded_solver_agent(this.devices[SOLVER_AGENT], this.devices[IMAGER_AGENT]);
 		if (agent != null) {
 			this.devices[SOLVER_AGENT] = agent;
+			if (indigo_sequencer_owner != null) {
+				indigo_sequencer_publish_owner(agent);
+			}
 		}
 		return this.devices[SOLVER_AGENT];
 	},
@@ -1687,12 +1911,27 @@ var indigo_sequencer = {
 		this.change_numbers(this.devices[IMAGER_AGENT], "CCD_TEMPERATURE", { TEMPERATURE: temperature });
 	},
 
+	// a number is the solver exposure the flip sets before recentering, true keeps the solver's current exposure, which is published then (1 when no solver agent is loaded)
 	set_use_solver: function(use_solver) {
-		this.use_solver = use_solver;
+		// the solver agents limit AGENT_PLATESOLVER_EXPOSURE.EXPOSURE to 0..60 s, the published and stored exposure is the one they use
+		if (typeof use_solver === "number") {
+			indigo_meridian_flip.solver_exposure = use_solver > 0 ? Math.min(60, use_solver) : 0;
+			indigo_meridian_flip.use_solver = indigo_meridian_flip.solver_exposure;
+		} else if (use_solver) {
+			var agent = sequencer_loaded_solver_agent(this.devices[SOLVER_AGENT], this.devices[IMAGER_AGENT]);
+			var exposure = agent != null ? indigo_devices[agent].AGENT_PLATESOLVER_EXPOSURE.items.EXPOSURE : 0;
+			indigo_meridian_flip.solver_exposure = 0;
+			indigo_meridian_flip.use_solver = exposure > 0 ? Math.min(60, exposure) : 1;
+		} else {
+			indigo_meridian_flip.solver_exposure = 0;
+			indigo_meridian_flip.use_solver = 0;
+		}
 		indigo_sequencer_set_step_timer(indigo_sequencer_next_ok_handler, 0);
 	},
 
 	set_pause_after_transit: function(time) {
+		// the Imager Agent limits AGENT_IMAGER_BATCH.PAUSE_AFTER_TRANSIT to -2..2 h, the published offset is the one it uses
+		indigo_meridian_flip.offset = Math.min(2, Math.max(-2, time));
 		this.change_numbers(this.devices[IMAGER_AGENT], "AGENT_IMAGER_BATCH", { PAUSE_AFTER_TRANSIT: time });
 	},
 
@@ -1716,12 +1955,38 @@ var indigo_sequencer = {
 		this.set_switch(this.devices[IMAGER_AGENT], "AGENT_PROCESS_FEATURES", name, value);
 	},
 
+	// the last step of enable_meridian_flip() and disable_meridian_flip(), MERIDIAN_FLIP keeps the solver and the offset of the last enable_meridian_flip()
+	set_meridian_flip: function(enabled) {
+		indigo_meridian_flip.enabled = enabled;
+		indigo_update_number_property(this.devices[SCRIPTING_AGENT], "MERIDIAN_FLIP", indigo_meridian_flip_items(), "Ok");
+		this.set_imager_feature("PAUSE_AFTER_TRANSIT", enabled);
+	},
+
 	select_filter: function(filter) {
 		this.select_switch(this.devices[IMAGER_AGENT], "AGENT_WHEEL_FILTER", filter);
 	},
 
-	set_local_mode: function(directory, prefix, object) {
-		this.change_texts(this.devices[IMAGER_AGENT], "CCD_LOCAL_MODE", { DIR: directory, PREFIX: prefix, OBJECT: object});
+	// subdir sets SUBDIR; a camera without SUBDIR (an older driver) gets the folder appended to DIR instead, without expanding placeholders,
+	// and a folder that is not relative (a leading separator, a drive letter, a '.' or '..' segment) fails the step as the driver refuses it
+	set_local_mode: function(directory, prefix, object, subdir) {
+		var agent = this.devices[IMAGER_AGENT];
+		var property = indigo_devices[agent] == null ? null : indigo_devices[agent].CCD_LOCAL_MODE;
+		if (directory != null && indigo_sequencer_owner != null && (property == null || !sequencer_same_directory(property.items.DIR, directory))) {
+			indigo_send_message("Warning: the storage root is changed to '" + directory + "' while " + indigo_sequencer_owner.name + " controls the sequencer, frames saved there are not listed for download once it changes again, use set_subdirectory()");
+		}
+		if (subdir != null && property != null && property.items.SUBDIR === undefined) {
+			if (/^[\/\\]|^[A-Za-z]:/.test(subdir) || subdir.split(/[\/\\]/).some(function(segment) { return segment == "." || segment == ".."; })) {
+				this.failure("Subfolder '" + subdir + "' must be relative to the directory, without '.' or '..'");
+				return;
+			}
+			var fallback = indigo_sequencer_subdir_fallback;
+			var root = directory != null ? directory : (fallback != null && fallback.agent == agent && sequencer_same_directory(fallback.dir, property.items.DIR) ? fallback.root : property.items.DIR);
+			directory = subdir == "" ? root : root + (/[\/\\]$/.test(root) ? "" : "/") + subdir + (/[\/\\]$/.test(subdir) ? "" : "/");
+			indigo_sequencer_subdir_fallback = { agent: agent, root: root, dir: directory };
+			indigo_send_message("Warning: " + agent + " has no subfolder setting, the storage root is changed to '" + directory + "' instead, frames saved there are not listed for download once it changes again");
+			subdir = undefined;
+		}
+		this.change_texts(agent, "CCD_LOCAL_MODE", { DIR: directory, PREFIX: prefix, OBJECT: object, SUBDIR: subdir });
 	},
 
 	save_batch: function() {
@@ -1933,18 +2198,32 @@ function indigo_sequencer_altitude_poll_handler() {
 
 // MARK: Main code
 
-if (indigo_event_handlers.indigo_sequencer == null) {
-	indigo_send_message("Sequencer installed");
+if (indigo_flipper_enabled != null) {
+	indigo_flipper = indigo_flipper_enabled;
 }
-indigo_delete_property("Scripting Agent", "LOOP_0");
-indigo_delete_property("Scripting Agent", "LOOP_1");
-indigo_delete_property("Scripting Agent", "LOOP_2");
-indigo_delete_property("Scripting Agent", "LOOP_3");
-indigo_delete_property("Scripting Agent", "LOOP_4");
-indigo_delete_property("Scripting Agent", "LOOP_5");
-indigo_delete_property("Scripting Agent", "LOOP_6");
-indigo_delete_property("Scripting Agent", "LOOP_7");
-indigo_delete_property("Scripting Agent", "LOOP_8");
-indigo_delete_property("Scripting Agent", "LOOP_9");
+if (indigo_sequencer_running != null) {
+	indigo_sequencer = indigo_sequencer_running;
+	indigo_send_message("Sequencer reloaded, the running sequence continues");
+} else {
+	if (indigo_event_handlers.indigo_sequencer == null) {
+		indigo_send_message("Sequencer installed");
+	}
+	indigo_delete_property("Scripting Agent", "LOOP_0");
+	indigo_delete_property("Scripting Agent", "LOOP_1");
+	indigo_delete_property("Scripting Agent", "LOOP_2");
+	indigo_delete_property("Scripting Agent", "LOOP_3");
+	indigo_delete_property("Scripting Agent", "LOOP_4");
+	indigo_delete_property("Scripting Agent", "LOOP_5");
+	indigo_delete_property("Scripting Agent", "LOOP_6");
+	indigo_delete_property("Scripting Agent", "LOOP_7");
+	indigo_delete_property("Scripting Agent", "LOOP_8");
+	indigo_delete_property("Scripting Agent", "LOOP_9");
+}
+// an idle sequencer replaced by the reload uses the agents of the owner
+if (indigo_sequencer_owner != null && indigo_sequencer_running == null) {
+	indigo_sequencer_apply_owner();
+}
+indigo_sequencer_running = null;
+indigo_flipper_enabled = null;
 indigo_event_handlers.indigo_sequencer = indigo_sequencer;
 indigo_enumerate_properties();

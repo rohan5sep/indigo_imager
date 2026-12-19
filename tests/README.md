@@ -11,6 +11,7 @@ make test-quick         # no indexes needed, about 4 minutes
 make test               # everything, about 17 minutes
 make test CASES="menu_switch 80"
 make test-unit          # unit tests, no server and no display, a few seconds
+make coverage           # the cases and the unit tests with coverage builds, see COVERAGE.md
 ./run_tests.sh -l       # list the cases
 ```
 
@@ -32,13 +33,18 @@ run, which also happens if a real session solves at the same time.
 | `10_startup_load` | the saved agent is loaded when a server connects | |
 | `20_menu_switch` | the menu switches, saves and restores the agent | |
 | `30_switch_failures` | refused unload, failed load, lost connection, two servers (fake server) | |
-| `40_sequencer_script` | Sequencer.js picks the loaded agent, `select_solver_agent()` overrides it | |
+| `40_sequencer_script` | Sequencer.js picks the loaded agent, `select_solver_agent()` overrides it, `set_subdirectory()` is a step | |
+| `45_image_save` | the dots of where a captured image is kept; downloads kept on or removed from the server, also from the subfolders of the Imager Agent into the same subfolders of the date folder; a paused batch keeps its buttons and ends with all its frames after Resume | |
 | `50_solve_platesolver` | a real solve matches the WCS in the image header | image, solver indexes |
 | `60_solver_busy` | no switch during a real solve, it works after aborting | image, 421x indexes |
+| `65_guider` | Guide tab: the camera, the guider and every setting of the tab reach the Guider Agent, the changes of the agent reach the tab, the settings of each correction mode, preview, calibration and guiding with the buttons and the plots | |
+| `66_focuser` | Focus tab: the focuser of the CCD simulator selected in the Imager Agent, goto, the relative moves and stopping a move, every setting of the tab reaches the agent and the focuser, the changes of the agent reach the tab, the estimators show their settings and statistics, a star found by the agent or typed in, preview, the focusing loop with its HFD, autofocus from a defocused simulator back to focus, Abort | |
+| `67_telescope` | Telescope tab: the mount, rotator, dome and GPS simulators selected in the Mount Agent, the site, goto, sync, abort, the moves, rates, tracking, home and park, the object search and custom objects, the rotator and the dome, the polar alignment settings in the solver agent | |
 | `70_sequence_solver` | Run button: solver steps reach the loaded agent, Solver tab refills | indexes |
 | `75_switch_relations` | a loaded agent is related to the mount and the source again, also during a sequence | indexes |
 | `80_meridian_flip` | flip with Use Solver during a batch on both agents | indexes |
 | `90_flip_failure` | a failed flip sets the sequence state to Alert only during a sequence | 421x indexes |
+| `85_scheduler` | Scheduler tab: the state of the scheduler as the agent gives it, also waiting for a task, tasks added from the editor, the line where a step picked from the context menu lands, as in the Sequence tab, rejected uploads, text mode, a run, Reset of one task from the button and the context menu, Reset all next to a running task, Abort task from the button and the context menu with the scheduler going on, Delete all keeping the hook tasks and refused while the scheduler runs, edits, the base subfolder and the folder of a task on the server (Scheduler Agent) | |
 | `95_platesolver_save_wcs` | Save WCS of `ain_platesolver` writes a .wcs file matching the WCS in the image header, also for a mirrored copy; replacing the file and a failed save | image, solver indexes |
 
 A case without what it needs is skipped, not failed. `95_platesolver_save_wcs` needs `AIN_TEST_IMAGE` with
@@ -46,11 +52,26 @@ a CD matrix in its header and `ain_platesolver` built (`AIN_PLATESOLVER_BIN` to 
 `CRVAL1`/`CRVAL2` near its centre, and for `60_solver_busy` narrower than the 421x indexes cover, so
 that solve-field keeps working on it.
 
+See `COVERAGE.md` for which parts of AIN the tests cover, and `make coverage` to measure it again.
+
 ## How it works
 
 - `harness/ain_harness.cpp` is preloaded into `ain_imager` and drives the real widgets from a command
   file. Only `QFileDialog::getOpenFileName` is replaced, as file dialogs can not be answered headless.
+  The Focus, Guide and Telescope tabs are driven by the object names of their widgets: `widget` reports what a widget
+  shows, `pick`, `press`, `toggle`, `type`, `enter`, `select`, `hold` and `release` act on it as the user does.
+  The helpers for them are in `lib/common.sh`.
 - `harness/conf_offset.cpp` reports where the saved choice is in the config file.
+- `unit/scheduler_task/` checks the scheduler task editor: the header form and the visual editor keep every
+  example task of `INDIGO_SCHEDULER_GUIDE.md` unchanged, a task with `set_subdirectory()` too, a task they can not
+  show is kept as text.
+- `unit/image_pipeline/` checks the image code of `common_src` on images it makes in memory: loading FITS, XISF
+  (plain and compressed with zlib and LZ4, with and without byte shuffling), INDIGO RAW, JPEG, PNG, TIFF and a DNG
+  through LibRaw, files that are refused, debayering of each pattern up to the corners, the stretch and its
+  parameters, the image statistics and the histogram, the SNR of a star, the image inspector, the live stacker
+  with each alignment method on shifted and rotated star fields, and the WCS of a preview.
+- `unit/download_name_test.cpp` checks the names of downloaded images: a subfolder of the server is kept, a name
+  that could point outside the local folder is refused, and the hash is found in the base name alone.
 - `unit/wcs_file_test.cpp` checks the .wcs header of `ain_platesolver`: its FITS format and its
   orientation against the coordinates the application shows under the mouse, for every rotation and
   both parities.

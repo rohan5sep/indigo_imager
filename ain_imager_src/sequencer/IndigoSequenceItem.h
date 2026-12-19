@@ -30,6 +30,8 @@
 #include <QMouseEvent>
 #include <SequenceItemModel.h>
 
+class IndigoSequence;
+
 class IndigoSequenceItem : public QWidget {
 	Q_OBJECT
 
@@ -64,6 +66,23 @@ public:
 
 	void setIteration(int count);
 
+	/* In a scheduler task the RA and Dec of a step can follow the @target of the
+	   task: they are written as scheduler_task.ra and scheduler_task.dec. */
+	bool isTaskMode() const { return m_taskMode; }
+	bool isTargetBound() const { return m_targetBound; }
+	void setTargetBound(bool bound);
+
+	/* The parameters of the step as they are written in the script, optional
+	   trailing parameters at their default left out. */
+	QStringList scriptParameters() const;
+
+	/* the comment lines of the script before this step, they move with it */
+	const QStringList& comments() const { return m_comments; }
+	void setComments(const QStringList& comments) { m_comments = comments; }
+	/* of a repeat: the comment lines after its last step */
+	const QStringList& endComments() const { return m_end_comments; }
+	void setEndComments(const QStringList& comments) { m_end_comments = comments; }
+
 	struct ParameterInfo {
 		QString label;
 		QString widgetType;
@@ -89,12 +108,17 @@ protected:
 	void dropEvent(QDropEvent *event) override;
 	void contextMenuEvent(QContextMenuEvent *event) override;
 	void resetParentSequence();
+	// tells the sequence of the step that its steps changed
+	void notifyChanged();
+	IndigoSequence *parentSequence() const;
 
 private slots:
 	void addItemFromMenu();
 	void removeWidget();
 
 private:
+	QStringList m_comments;
+	QStringList m_end_comments;
 	QString type;
 	QToolButton *statusButton; // Changed from QLabel to QToolButton
 	QLabel *typeLabel;
@@ -111,6 +135,18 @@ private:
 
 	bool isEnabledState;
 	bool m_omitted = false;
+	bool m_taskMode = false;
+	bool m_targetBound = false;
+	QToolButton *m_targetButton = nullptr;
+	QToolButton *m_selectObjectButton = nullptr;
+	void updateTargetWidgets();
+
+	/* A date and time step (wait_until, break_at) can also take a time of day,
+	   which Sequencer.js resolves to its next occurrence, as a task that runs
+	   every night needs. */
+	QToolButton *m_dateButton = nullptr;
+	bool m_timeOfDay = false;
+	void setTimeOfDay(bool timeOfDay);
 
 	void setupUI();
 	void addInputWidget(const QString &paramName, ParamWidget paramWidget, int key);

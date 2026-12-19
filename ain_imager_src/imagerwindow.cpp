@@ -29,6 +29,7 @@
 #include "propertycache.h"
 #include "qindigoservers.h"
 #include "blobpreview.h"
+#include "downloadname.h"
 #include "logger.h"
 #include "conf.h"
 #include "version.h"
@@ -278,6 +279,12 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	act->setChecked(conf.compact_window_layout);
 	connect(act, &QAction::toggled, this, &ImagerWindow::on_compact_window_layout_changed);
 
+	act = menu->addAction(tr("Enable sc&heduler"));
+	act->setCheckable(true);
+	act->setChecked(conf.scheduler_enabled);
+	act->setToolTip(tr("Show the Scheduler tab and load the Scheduler Agent on the servers that have it;\nturned off, the tab is hidden and the agent stays loaded"));
+	connect(act, &QAction::toggled, this, &ImagerWindow::on_scheduler_enabled_changed);
+
 	act = menu->addAction(tr("Require user &confirmation"));
 	act->setCheckable(true);
 	act->setChecked(conf.require_confirmation);
@@ -505,6 +512,11 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	m_tools_tabbar->addTab(sequence_frame,  "Se&quence");
 	create_sequence_tab(sequence_frame);
 
+	QFrame *scheduler_frame = new QFrame;
+	m_tools_tabbar->addTab(scheduler_frame,  "Sc&heduler");
+	create_scheduler_tab(scheduler_frame);
+	show_scheduler_tab(conf.scheduler_enabled);
+
 	QFrame *focuser_frame = new QFrame;
 	m_tools_tabbar->addTab(focuser_frame, "F&ocus");
 	create_focuser_tab(focuser_frame);
@@ -536,6 +548,7 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	m_imager_viewer->setToolTip("No Image");
 	m_imager_viewer->setToolBarMode(ImageViewer::ToolBarMode::Visible);
 	m_form_layout->addWidget((QWidget*)m_imager_viewer, 85);
+	m_imager_viewer->setObjectName("ImagerViewer");
 	m_imager_viewer->setMinimumWidth(IMAGE_AREA_MIN_WIDTH);
 	m_imager_viewer->setStretch(conf.preview_stretch_level);
 	m_imager_viewer->setDebayer(conf.preview_bayer_pattern);
@@ -570,6 +583,7 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 
 	// Image guide viewer
 	m_guider_viewer = new ImageViewer(this, false, false);
+	m_guider_viewer->setObjectName("GuiderViewer");
 	m_guider_viewer->setText("Guider Image");
 	m_guider_viewer->setToolBarMode(ImageViewer::ToolBarMode::Visible);
 	m_guider_viewer->setStretch(conf.guider_stretch_level);
@@ -579,6 +593,7 @@ ImagerWindow::ImagerWindow(QWidget *parent) : QMainWindow(parent) {
 	m_guider_viewer->setVisible(false);
 
 	m_sequence_editor2 = new IndigoSequence();
+	m_sequence_editor2->setObjectName("SequenceEditor");
 
 	QSplitter* hSplitter = new QSplitter;
 	hSplitter->addWidget(tools_panel);
@@ -850,11 +865,11 @@ void ImagerWindow::window_log(const char *message, int state) {
 	QString msg(message);
 	switch (state) {
 	case INDIGO_ALERT_STATE:
-		mLog->setTextColor(QColor::fromRgb(224, 0, 0));
+		mLog->setTextColor(LOG_ALERT_TEXT);
 		play_sound(AIN_ALERT_SOUND);
 		break;
 	case INDIGO_BUSY_STATE:
-		mLog->setTextColor(QColor::fromRgb(255, 165, 0));
+		mLog->setTextColor(LOG_BUSY_TEXT);
 		if (msg.contains("warn", Qt::CaseInsensitive)) {
 			play_sound(AIN_WARNING_SOUND);
 		}
@@ -869,10 +884,10 @@ void ImagerWindow::window_log(const char *message, int state) {
 					!msg.contains("adjustment knob", Qt::CaseInsensitive)
 				)
 			) {
-				mLog->setTextColor(QColor::fromRgb(224, 0, 0));
+				mLog->setTextColor(LOG_ALERT_TEXT);
 				play_sound(AIN_ALERT_SOUND);
 			} else if (msg.contains("warn", Qt::CaseInsensitive)) {
-				mLog->setTextColor(QColor::fromRgb(255, 165, 0));
+				mLog->setTextColor(LOG_BUSY_TEXT);
 				play_sound(AIN_WARNING_SOUND);
 			} else {
 				if (
@@ -1053,6 +1068,7 @@ void ImagerWindow::play_sound(int alarm) {
 void ImagerWindow::show_selected_preview_in_solver_tab(QString &solver_source) {
 	if (solver_source.startsWith("Guider Agent") && m_visible_viewer != m_guider_viewer) {
 		m_visible_viewer->parentWidget()->layout()->replaceWidget(m_visible_viewer, m_guider_viewer);
+		m_visible_viewer->setVisible(false);
 		m_visible_viewer = m_guider_viewer;
 		m_guider_viewer->setVisible(true);
 		m_imager_viewer->setVisible(false);
@@ -1062,8 +1078,8 @@ void ImagerWindow::show_selected_preview_in_solver_tab(QString &solver_source) {
 		m_visible_viewer = m_imager_viewer;
 		m_imager_viewer->setVisible(true);
 	}
-	if	(m_visible_viewer != m_sequence_editor2) {
-		((ImageViewer*)m_visible_viewer)->showWCS(true);
+	if (ImageViewer *viewer = qobject_cast<ImageViewer*>(m_visible_viewer)) {
+		viewer->showWCS(true);
 	}
 }
 
@@ -1078,6 +1094,7 @@ void ImagerWindow::on_tab_changed(int index) {
 			m_imager_viewer->setVisible(true);
 			m_guider_viewer->setVisible(false);
 			m_sequence_editor2->setVisible(false);
+			m_scheduler->setVisible(false);
 		}
 
 		if (index == TELESCOPE_TAB) {
@@ -1111,7 +1128,17 @@ void ImagerWindow::on_tab_changed(int index) {
 			m_visible_viewer = m_sequence_editor2;
 			m_guider_viewer->setVisible(false);
 			m_imager_viewer->setVisible(false);
+			m_scheduler->setVisible(false);
 			m_sequence_editor2->setVisible(true);
+		}
+	} else if (index == SCHEDULER_TAB) {
+		if (m_visible_viewer != m_scheduler) {
+			m_visible_viewer->parentWidget()->layout()->replaceWidget(m_visible_viewer, m_scheduler);
+			m_visible_viewer = m_scheduler;
+			m_guider_viewer->setVisible(false);
+			m_imager_viewer->setVisible(false);
+			m_sequence_editor2->setVisible(false);
+			m_scheduler->setVisible(true);
 		}
 	} else if (index == GUIDER_TAB) {
 		if (m_visible_viewer != m_guider_viewer) {
@@ -1120,6 +1147,7 @@ void ImagerWindow::on_tab_changed(int index) {
 			m_guider_viewer->setVisible(true);
 			m_imager_viewer->setVisible(false);
 			m_sequence_editor2->setVisible(false);
+			m_scheduler->setVisible(false);
 		}
 	} else if (index == SOLVER_TAB) {
 		QString solver_source = m_solver_source_select1->currentText();
@@ -1146,7 +1174,7 @@ void ImagerWindow::on_tab_changed(int index) {
 	toggleSkyMapOverlay(showSkyMap);
 }
 
-void ImagerWindow::on_create_preview(indigo_property *property, indigo_item *item, bool save_blob) {
+void ImagerWindow::on_create_preview(indigo_property *property, indigo_item *item, bool save_blob, bool saved_remotely) {
 	char selected_agent[INDIGO_VALUE_SIZE];
 	if (item == nullptr || item->blob.value == nullptr) {
 		return;
@@ -1177,7 +1205,7 @@ void ImagerWindow::on_create_preview(indigo_property *property, indigo_item *ite
 		}
 		indigo_debug("save_blob: %d", save_blob);
 		if (save_blob && strcasecmp(".raw", m_indigo_item->blob.format)) {
-			save_blob_item(m_indigo_item);
+			save_blob_item(m_indigo_item, saved_remotely);
 			indigo_log("save_blob_item: %s", m_indigo_item->blob.format);
 		}
 	} else if (
@@ -1220,26 +1248,37 @@ void ImagerWindow::on_create_preview(indigo_property *property, indigo_item *ite
 			set_widget_state(m_sync_files_button, INDIGO_OK_STATE);
 		} else {
 			char file_name[PATH_LEN] = {0};
-			static char file_name_static[PATH_LEN];
 			char message[PATH_LEN+100];
 			char location[PATH_LEN];
+			QString remote_name;
 			indigo_property *p = properties.get(selected_agent, AGENT_IMAGER_DOWNLOAD_FILE_PROPERTY_NAME);
-			if (p) {
-				for (int i = 0; i < p->count; i++) {
-					strcpy(file_name, p->items[i].text.value);
-					strcpy(file_name_static, p->items[i].text.value);
-					break;
-				}
+			if (p && p->count > 0) {
+				remote_name = QString(p->items[0].text.value);
 			}
 
-			if (m_files_to_download.contains(file_name)) {
-				m_files_to_download.removeAll(file_name);
+			if (m_files_to_download.contains(remote_name)) {
+				m_files_to_download.removeAll(remote_name);
+				// the name is relative to the folder of the Imager Agent and may have subfolders,
+				// they are kept under the local folder and a name pointing out of it is refused
+				QString subdir, base;
 				get_current_output_dir(location, conf.data_dir_prefix);
-				char *c = strrchr(file_name, '.');
+				QString local_dir = QDir::cleanPath(QDir::fromNativeSeparators(QString(location)));
+				QString dir;
+				bool safe = split_download_name(remote_name, subdir, base);
+				if (safe) {
+					dir = QDir::cleanPath(local_dir + "/" + subdir);
+					safe = (dir == local_dir || dir.startsWith(local_dir + "/"));
+				}
+				if (!safe) {
+					snprintf(message, sizeof(message), "Not downloaded: unsafe file name '%s'", remote_name.toUtf8().constData());
+					window_log(message, INDIGO_BUSY_STATE);
+				}
+				strncpy(file_name, base.toUtf8().constData(), sizeof(file_name) - 1);
+				char *c = safe ? strrchr(file_name, '.') : nullptr;
 				if (c) {
 					*c = '\0';
 				}
-				c = strrchr(file_name, '_');
+				c = safe ? strrchr(file_name, '_') : nullptr;
 				if (c && strlen(c+1) == 32) {
 					*c = '\0';
 
@@ -1269,22 +1308,28 @@ void ImagerWindow::on_create_preview(indigo_property *property, indigo_item *ite
 						*idx_pos = '\0';
 					}
 
-					strcat(location, file_name);
-					if (save_blob_item_with_prefix(item, location, file_name, false)) {
+					// the format is appended to the local name too
+					strncpy(item->blob.format, download_format(QString(item->blob.format)).toUtf8().constData(), sizeof(item->blob.format) - 1);
+					QDir().mkpath(dir);
+					QString prefix = QDir::toNativeSeparators(dir + "/" + QString(file_name));
+					bool saved = false;
+					if (snprintf(location, sizeof(location), "%s", prefix.toUtf8().constData()) < (int)sizeof(location) - 32) {
+						saved = save_blob_item_with_prefix(item, location, file_name, false);
+					}
+					if (saved) {
 						if (!conf.keep_images_on_server) {
 							snprintf(message, sizeof(message), "%s Image saved as '%s' and removed remotely", DOWNLOAD_REMOVE_INDICATOR, file_name);
 							QtConcurrent::run([=]() {
-								QString next_file = file_name_static;
 								char agent[INDIGO_VALUE_SIZE];
 								get_selected_imager_agent(agent);
-								request_file_remove(agent, next_file.toUtf8().constData());
+								request_file_remove(agent, remote_name.toUtf8().constData());
 							});
 						} else {
 							snprintf(message, sizeof(message), "%s Image saved as '%s' and kept remotely", DOWNLOAD_INDICATOR, file_name);
 						}
 						window_log(message);
 					} else {
-						snprintf(message, sizeof(message), "Error: can not save '%s'", file_name);
+						snprintf(message, sizeof(message), "Error: can not save '%s'", remote_name.toUtf8().constData());
 						window_log(message, INDIGO_ALERT_STATE);
 					}
 				}
@@ -1347,6 +1392,10 @@ void ImagerWindow::on_remove_preview(indigo_property *property, indigo_item *ite
 }
 
 void ImagerWindow::on_message_sent(indigo_property* property, char *message) {
+	// the message of a property arrives here before the property, which is handled without it
+	if (property && message && m_scheduler->wantsDevice(property->device)) {
+		m_scheduler->noteMessage(property->device, property->name, QString::fromUtf8(message));
+	}
 	on_window_log(property, message);
 	free(message);
 }
@@ -1358,6 +1407,11 @@ void ImagerWindow::on_message_received(char *device_name, char *property_name, i
 		snprintf(property->device, INDIGO_NAME_SIZE, "%s", device_name ? device_name : "");
 		snprintf(property->name, INDIGO_NAME_SIZE, "%s", property_name ? property_name : "");
 		property->state = (indigo_property_state)property_state;
+	}
+
+	// INDIGO 3 delivers the message of a property change apart from the change
+	if (device_name && property_name && message && m_scheduler->wantsDevice(device_name)) {
+		m_scheduler->noteMessage(device_name, property_name, QString::fromUtf8(message));
 	}
 
 	on_window_log(property, message);
@@ -1374,7 +1428,7 @@ void ImagerWindow::on_message_received(char *device_name, char *property_name, i
 	free(message);
 }
 
-void ImagerWindow::save_blob_item(indigo_item *item) {
+void ImagerWindow::save_blob_item(indigo_item *item, bool saved_remotely) {
 	if (item->blob.value != NULL) {
 		char file_name[PATH_LEN] = {0};
 		char message[PATH_LEN+100];
@@ -1389,8 +1443,10 @@ void ImagerWindow::save_blob_item(indigo_item *item) {
 		if (save_blob_item_with_prefix(item, location, file_name)) {
 			m_imager_viewer->setText(basename(file_name));
 			m_imager_viewer->setToolTip(file_name);
+			// what the camera did with this frame, a sequence of the scripting agent, also of a
+			// scheduler task, sets the upload mode itself whatever the settings of Ain are
 			char *indicator;
-			if (conf.save_images_on_server) {
+			if (saved_remotely) {
 				indicator = SAVE_BOTH_INDICATOR;
 			} else {
 				indicator = SAVE_LOCAL_INDICATOR;

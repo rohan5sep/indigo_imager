@@ -6,6 +6,11 @@
 		<file>indigo_logo.png</file>
 		<file>save.png</file>
 		<file>delete.png</file>
+		<file>plus.png</file>
+		<file>pencil.png</file>
+		<file>duplicate.png</file>
+		<file>restart.png</file>
+		<file>menu.png</file>
 		<file>find.png</file>
 		<file>zoom-fit-best.png</file>
 		<file>zoom-original.png</file>
@@ -14,6 +19,7 @@
 		<file>no-preview.png</file>
 		<file>led-red.png</file>
 		<file>led-grey.png</file>
+		<file>led-blue.png</file>
 		<file>led-green.png</file>
 		<file>led-orange.png</file>
 		<file>led-noexec.png</file>
@@ -21,6 +27,7 @@
 		<file>led-green-cb.png</file>
 		<file>led-orange-cb.png</file>
 		<file>led-noexec-cb.png</file>
+		<file>led-warn-orange.png</file>
 		<file>stop.png</file>
 		<file>play.png</file>
 		<file>pause.png</file>

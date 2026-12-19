@@ -136,6 +136,8 @@ int main(int argc, char *argv[]) {
 	conf.compact_window_layout = false;
 	conf.preview_mode = NO_PREVIEWS;
 	conf.live_stacking_enabled = false;
+	conf.scheduler_enabled = false;
+	conf.scheduler_tasks_by_state = true;
 	read_conf();
 	// If filename_template was not saved in an older config, restore the default
 	if (conf.filename_template[0] == '\0') {

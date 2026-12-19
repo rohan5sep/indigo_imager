@@ -49,7 +49,10 @@ public:
 	void setSequenceName(const QString& name) { sequenceNameEdit->setText(name); }
 
 	void viewFromFunctionCalls(const QVector<FunctionCall>& calls);
-	const QVector<FunctionCall> functionCallsFromView(const QString& objectName = "sequence") const;
+	/* the calls of the steps on the variable of the sequence, by default the one the steps were loaded with */
+	const QVector<FunctionCall> functionCallsFromView(const QString& objectName = QString()) const;
+	/* the name of the variable of the sequence in the script, "sequence" unless a loaded script names it otherwise */
+	QString sequenceVariable() const { return m_sequence_variable; }
 
 	void saveSequence();
 	void loadSequence();
@@ -59,6 +62,24 @@ public:
 	void loadScriptToView(const QString& script);
 	QString makeScriptFromView() const;
 
+	/* Loads the script only if the editor can show all of it: every statement is
+	   a known step and the script made from the view has the same steps and
+	   values. Otherwise the view is left empty and error says why. */
+	bool loadScriptExact(const QString& script, QString *error);
+
+	/* A scheduler task body: the sequence is named scheduler_task.name, target
+	   steps can use the task target, and the file and name tools are hidden, as
+	   the task editor has its own. Set before items are added. */
+	void setTaskMode(bool taskMode);
+	bool isTaskMode() const { return m_taskMode; }
+	void clear();
+
+	/* A card above the steps for what the steps belong to, like the header of a
+	   scheduler task: a title and label and value pairs, one per line, empty ones are left out.
+	   It scrolls with the steps, a double click on it emits headerActivated(). */
+	void setHeaderCard(const QString& title, const QList<QPair<QString, QString>>& details, const QString& toolTip = QString());
+	void hideHeaderCard();
+
 	void setDragSourceWidget(IndigoSequenceItem* widget) { dragSourceWidget = widget; }
 	IndigoSequenceItem* getDragSourceWidget() const { return dragSourceWidget; }
 
@@ -66,10 +87,14 @@ signals:
 	void requestSequence();
 	void enable(bool enabled);
 	void setSequenceIdle();
+	void headerActivated();
+	// the steps were added, removed, moved, edited or loaded, sent from the event loop
+	void changed();
 
 public slots:
 	void setEnabledState(bool enabled);
 	void setIdle();
+	void notifyChanged();
 
 protected:
 	void contextMenuEvent(QContextMenuEvent *event) override;
@@ -80,6 +105,8 @@ protected:
 	void resizeEvent(QResizeEvent *event) override;
 	void paintEvent(QPaintEvent *event) override;
 	void showDropIndicator(int insertAt);
+	void placeOverlay();
+	bool eventFilter(QObject *object, QEvent *event) override;
 	int determineInsertPosition(const QPoint &pos);
 	int getIndexOfItem(IndigoSequenceItem* item) const;
 
@@ -92,6 +119,11 @@ private slots:
 private:
 	QVBoxLayout *layout;
 	QScrollArea *scrollArea;
+	// the scrolled widget: the header card and the container of the steps
+	QWidget *scrollContent;
+	QWidget *headerHolder;
+	QLabel *headerTitle;
+	QLabel *headerDetails;
 	QWidget *container;
 	QVBoxLayout *containerLayout;
 	QFrame *dropIndicator;
@@ -105,6 +137,13 @@ private:
 	QLabel* overlayPrompt;
 
 	bool isEnabledState;
+	bool m_taskMode = false;
+	QString m_sequence_variable = "sequence";
+	/* the comment lines of the script before the constructor, before start() and after the last call */
+	QStringList m_constructor_comments;
+	QStringList m_start_comments;
+	QStringList m_end_comments;
+	bool m_change_pending = false;
 };
 
 #endif // __INDIGOSEQUENCE_H

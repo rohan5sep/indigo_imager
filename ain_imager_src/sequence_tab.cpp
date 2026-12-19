@@ -36,7 +36,7 @@ void ImagerWindow::create_sequence_tab(QFrame *sequence_frame) {
 
 	m_agent_scripting_select = new QComboBox();
 	sequence_frame_layout->addWidget(m_agent_scripting_select, row, 0, 1, 4);
-	connect(m_agent_imager_select, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ImagerWindow::on_scripting_agent_selected);
+	connect(m_agent_scripting_select, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ImagerWindow::on_scripting_agent_selected);
 
 	row++;
 	QLabel *label = new QLabel("Image preview:");
@@ -95,6 +95,7 @@ void ImagerWindow::create_sequence_tab(QFrame *sequence_frame) {
 	label->setStyleSheet(QString("QLabel { font-weight: bold; }"));
 	sequence_frame_layout->addWidget(label, row, 0, 1, 2);
 	m_imager_status_label = new QLabel("<img src=\":resource/led-grey.png\"> Idle");
+	m_imager_status_label->setObjectName("SequenceStatus");
 	sequence_frame_layout->addWidget(m_imager_status_label, row, 2, 1, 2);
 
 	row++;
@@ -113,6 +114,7 @@ void ImagerWindow::create_sequence_tab(QFrame *sequence_frame) {
 
 	row++;
 	m_seq_sequence_progress = new QProgressBar();
+	m_seq_sequence_progress->setObjectName("SequenceProgress");
 	sequence_frame_layout->addWidget(m_seq_sequence_progress, row, 0, 1, 4);
 	m_seq_sequence_progress->setMaximum(1);
 	m_seq_sequence_progress->setValue(0);
@@ -206,6 +208,25 @@ void ImagerWindow::on_request_sequence() {
 }
 
 void ImagerWindow::on_sequence_start_stop(bool clicked) {
+	// the Scheduler Agent runs its tasks in the Scripting Agent of its server
+	char selected_agent[INDIGO_NAME_SIZE] = {0};
+	get_selected_scripting_agent(selected_agent);
+	if (m_scheduler->isRunning() && m_scheduler->scriptingAgent() == QString(selected_agent)) {
+		QString task = m_scheduler->runningTask();
+		if (!task.isEmpty()) {
+			// the Scheduler tab may be hidden, see show_scheduler_tab()
+			QString where = conf.scheduler_enabled ? "Stop or abort it in the Scheduler tab." : "Enable the scheduler in Settings to stop or abort it in the Scheduler tab.";
+			QMessageBox::warning(this, "Sequence",
+				QString("The running sequence is the task '%1' of the scheduler.\n\n%2").arg(task, where));
+			return;
+		}
+		indigo_property *sequence_state = properties.get(selected_agent, "SEQUENCE_STATE");
+		bool sequence_running = sequence_state && sequence_state->state == INDIGO_BUSY_STATE;
+		if (!sequence_running && QMessageBox::question(this, "Sequence",
+			"The scheduler is running and uses this Scripting Agent: while this sequence runs, the scheduler starts no task.\n\nStart the sequence?") != QMessageBox::Yes) {
+			return;
+		}
+	}
 	m_sequence_editor2->enable(true);
 	exposure_start_stop(clicked, true);
 }

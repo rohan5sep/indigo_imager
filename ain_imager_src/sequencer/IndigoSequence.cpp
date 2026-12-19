@@ -28,24 +28,80 @@
 #include <QWidget>
 #include <QScrollBar>
 #include <QFrame>
+#include <QStyle>
 #include <QDebug>
 #include <QPainter>
 #include <QPixmap>
 #include <QFont>
+#include <QTimer>
 #include <QLayoutItem>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QTextStream>
+#include <QMouseEvent>
+#include <functional>
+
+/* the header card of IndigoSequence::setHeaderCard() */
+class IndigoSequenceHeaderCard : public QFrame {
+public:
+	explicit IndigoSequenceHeaderCard(QWidget *parent) : QFrame(parent) {
+	}
+	std::function<void()> activated;
+
+protected:
+	void mouseDoubleClickEvent(QMouseEvent *event) override {
+		if (event->button() == Qt::LeftButton && activated) {
+			activated();
+		}
+		event->accept();
+	}
+};
 
 IndigoSequence::IndigoSequence(QWidget *parent) : QWidget(parent), isEnabledState(true), dragSourceWidget(nullptr) {
 	layout = new QVBoxLayout(this);
 	scrollArea = new QScrollArea(this);
-	container = new QWidget(scrollArea);
+	scrollContent = new QWidget(scrollArea);
+	QVBoxLayout *scrollLayout = new QVBoxLayout(scrollContent);
+	scrollLayout->setContentsMargins(0, 0, 0, 0);
+	scrollLayout->setSpacing(0);
+	container = new QWidget(scrollContent);
 	containerLayout = new QVBoxLayout(container);
 	containerLayout->setAlignment(Qt::AlignTop);
-
 	container->setLayout(containerLayout);
-	scrollArea->setWidget(container);
+
+	// the header card: a frame like the one of the steps, aligned with them
+	headerHolder = new QWidget(scrollContent);
+	QVBoxLayout *holderLayout = new QVBoxLayout(headerHolder);
+	QMargins margins = containerLayout->contentsMargins();
+	holderLayout->setContentsMargins(margins.left() + 1, margins.top() + 1, margins.right() + 1, 0);
+	IndigoSequenceHeaderCard *card = new IndigoSequenceHeaderCard(headerHolder);
+	card->activated = [this]() { emit headerActivated(); };
+	card->setObjectName("IndigoSequenceHeader");
+	card->setStyleSheet("QFrame#IndigoSequenceHeader { background-color: #282828; border: 1px solid #292929; }");
+	QVBoxLayout *cardLayout = new QVBoxLayout(card);
+	cardLayout->setContentsMargins(8, 5, 8, 6);
+	cardLayout->setSpacing(2);
+	headerTitle = new QLabel(card);
+	headerTitle->setObjectName("IndigoSequenceHeaderTitle");
+	QFont bold = headerTitle->font();
+	bold.setBold(true);
+	headerTitle->setFont(bold);
+	headerTitle->setStyleSheet("background: transparent;");
+	headerDetails = new QLabel(card);
+	headerDetails->setObjectName("IndigoSequenceHeaderDetails");
+	headerDetails->setTextFormat(Qt::RichText);
+	headerDetails->setWordWrap(true);
+	headerDetails->setStyleSheet("background: transparent;");
+	cardLayout->addWidget(headerTitle);
+	cardLayout->addWidget(headerDetails);
+	holderLayout->addWidget(card);
+	headerHolder->setVisible(false);
+	// the prompt of an empty sequence follows the bottom of the card
+	headerHolder->installEventFilter(this);
+
+	scrollLayout->addWidget(headerHolder);
+	scrollLayout->addWidget(container, 1);
+	scrollArea->setWidget(scrollContent);
 	scrollArea->setWidgetResizable(true);
 
 	layout->addWidget(scrollArea);
@@ -91,6 +147,8 @@ IndigoSequence::IndigoSequence(QWidget *parent) : QWidget(parent), isEnabledStat
 	dropIndicator = new QFrame(this);
 	dropIndicator->setFrameShape(QFrame::HLine);
 	dropIndicator->setFrameShadow(QFrame::Sunken);
+	// a line of its own colour: the border of the frames of the style does not reach it in the task editor of the scheduler
+	dropIndicator->setStyleSheet("QFrame { border: none; border-radius: 0px; background-color: #404040; }");
 	dropIndicator->setVisible(false);
 
 	dragSourceWidget = nullptr;
@@ -310,6 +368,7 @@ void IndigoSequence::addItemFromMenu() {
 	int insertAt = determineInsertPosition(contextMenuPos);
 	containerLayout->insertWidget(insertAt, item);
 	setIdle();
+	notifyChanged();
 }
 
 void IndigoSequence::dragEnterEvent(QDragEnterEvent *event) {
@@ -381,9 +440,11 @@ void IndigoSequence::dropEvent(QDropEvent *event) {
 					QString nestedType;
 					bool nestedIsOmitted;
 					QVariantMap nestedParameters;
-					dataStream >> nestedType >> nestedIsOmitted >> nestedParameters;
+					QStringList nestedComments;
+					dataStream >> nestedType >> nestedIsOmitted >> nestedParameters >> nestedComments;
 
 					IndigoSequenceItem *nestedItem = new IndigoSequenceItem(nestedType, dragSourceWidget);
+					nestedItem->setComments(nestedComments);
 
 					nestedItem->setOmitted(nestedIsOmitted);
 
@@ -396,6 +457,7 @@ void IndigoSequence::dropEvent(QDropEvent *event) {
 			dragSourceWidget = nullptr;
 		}
 		setIdle();
+		notifyChanged();
 		event->acceptProposedAction();
 	}
 }
@@ -407,68 +469,34 @@ void IndigoSequence::dragLeaveEvent(QDragLeaveEvent *event) {
 
 void IndigoSequence::showDropIndicator(int insertAt) {
 	const int thickness = 2;
-	const int magicOffset = 2; // Offset to make the drop indicator look better - no idea why it's needed
-	QMargins margins = layout->contentsMargins() + containerLayout->contentsMargins();
-	int spacing = containerLayout->spacing() + layout->spacing();
-	int scrollOffset = scrollArea->verticalScrollBar()->value();
-
-	if (containerLayout->count() > 0) {
-		if (insertAt < containerLayout->count()) {
-			QWidget* targetWidget = containerLayout->itemAt(insertAt)->widget();
-			QWidget* prevWidget = (insertAt > 0) ? containerLayout->itemAt(insertAt-1)->widget() : nullptr;
-
-			int yPos;
-			if (prevWidget) {
-				// Position between two widgets
-				yPos = prevWidget->geometry().bottom() + magicOffset + ((spacing + margins.bottom()) / 2);
-			} else {
-				// Position before first widget
-				yPos = targetWidget->geometry().top() - 2 * magicOffset + ((spacing + margins.top()) / 2);
-			}
-
-			dropIndicator->setGeometry(
-				margins.left() + spacing,
-				yPos - scrollOffset,
-				container->width() - (margins.left() + margins.right()),
-				thickness
-			);
-		} else {
-			// Position after last widget
-			QWidget* lastWidget = containerLayout->itemAt(containerLayout->count()-1)->widget();
-			int yPos = lastWidget->geometry().bottom() + magicOffset + ((spacing + margins.bottom()) / 2);
-
-			dropIndicator->setGeometry(
-				margins.left() + spacing,
-				yPos - scrollOffset,
-				container->width() - (margins.left() + margins.right()),
-				thickness
-			);
-		}
+	// in the coordinates of the steps, which scroll and may have the header card above them
+	QMargins margins = containerLayout->contentsMargins();
+	int spacing = containerLayout->spacing();
+	int yPos;
+	if (containerLayout->count() == 0) {
+		yPos = margins.top() / 2;
+	} else if (insertAt >= containerLayout->count()) {
+		yPos = containerLayout->itemAt(containerLayout->count() - 1)->widget()->geometry().bottom() + 1 + spacing / 2;
+	} else if (insertAt > 0) {
+		QRect previous = containerLayout->itemAt(insertAt - 1)->widget()->geometry();
+		QRect next = containerLayout->itemAt(insertAt)->widget()->geometry();
+		yPos = (previous.bottom() + next.top()) / 2 + 1;
 	} else {
-		// Empty container
-		dropIndicator->setGeometry(
-			margins.left() + spacing,
-			margins.top(),
-			container->width() - (margins.left() + margins.right()),
-			thickness
-		);
+		yPos = containerLayout->itemAt(0)->widget()->geometry().top() / 2;
 	}
+	QPoint topLeft = container->mapTo(this, QPoint(margins.left(), yPos - thickness / 2));
+	dropIndicator->setGeometry(topLeft.x(), topLeft.y(), container->width() - (margins.left() + margins.right()), thickness);
+	dropIndicator->raise();
 	dropIndicator->setVisible(true);
 }
 
 int IndigoSequence::determineInsertPosition(const QPoint &pos) {
-	QPoint dropPos = pos + QPoint(0, scrollArea->verticalScrollBar()->value());
+	// in the coordinates of the steps, which scroll and may have the header card above them
+	int y = container->mapFrom(this, pos).y();
 	int insertAt = containerLayout->count();
 	for (int i = 0; i < containerLayout->count(); ++i) {
-		QRect itemRect = containerLayout->itemAt(i)->widget()->geometry();
-		QMargins margins = containerLayout->contentsMargins();
-		int spacing = containerLayout->spacing();
-		int itemMiddle = itemRect.top() + spacing + margins.top() + itemRect.height() / 2;
-		if (dropPos.y() < itemMiddle) {
+		if (y < containerLayout->itemAt(i)->widget()->geometry().center().y()) {
 			insertAt = i;
-			break;
-		} else if (dropPos.y() < itemRect.bottom()) {
-			insertAt = i + 1;
 			break;
 		}
 	}
@@ -495,7 +523,15 @@ void IndigoSequence::removeItem(IndigoSequenceItem* item) {
 			break;
 		}
 	}
+	if (containerLayout->count() == 0) {
+		// without steps the sequence starts again: the comments and the variable of a loaded script go
+		m_sequence_variable = "sequence";
+		m_constructor_comments.clear();
+		m_start_comments.clear();
+		m_end_comments.clear();
+	}
 	setIdle();
+	notifyChanged();
 }
 
 void IndigoSequence::onNumericRangeChanged(const QString& type, int paramId, double min, double max) {
@@ -541,6 +577,10 @@ void IndigoSequence::viewFromFunctionCalls(const QVector<FunctionCall>& calls) {
 		delete item;
 	}
 	sequenceNameEdit->setText("");
+	m_sequence_variable = "sequence";
+	m_constructor_comments.clear();
+	m_start_comments.clear();
+	m_end_comments.clear();
 
 	if (calls.isEmpty()) return;
 
@@ -563,16 +603,28 @@ void IndigoSequence::viewFromFunctionCalls(const QVector<FunctionCall>& calls) {
 
 	for (const FunctionCall& call : calls) {
 		if (call.functionName == "Sequence") {
+			// the script keeps the name of its variable when it is made from the view again
+			if (!call.objectName.isEmpty()) {
+				m_sequence_variable = call.objectName;
+			}
+			m_constructor_comments = call.comments;
 			sequenceNameEdit->setText(call.parameters.isEmpty() ? "" : cleanStringParameter(call.parameters[0]));
 			continue;
 		}
 		if (call.functionName == "start") {
+			m_start_comments = call.comments;
+			continue;
+		}
+		if (call.functionName.isEmpty()) {
+			// the comments at the end of the script
+			m_end_comments = call.comments;
 			continue;
 		}
 
 		IndigoSequenceItem* item = new IndigoSequenceItem(call.functionName, this);
 
 		item->setOmitted(call.omitted);
+		item->setComments(call.comments);
 
 		const auto& widgetTypes = SequenceItemModel::instance().getWidgetTypes();
 		if (widgetTypes.contains(call.functionName)) {
@@ -587,14 +639,24 @@ void IndigoSequence::viewFromFunctionCalls(const QVector<FunctionCall>& calls) {
 					item->setParameter(i, cleanedParam);
 				}
 			}
+			// an optional parameter left out of the call is not set
+			for (int i = call.parameters.size(); i < widgetInfo.parameters.size(); ++i) {
+				if (widgetInfo.parameters[i].optional) {
+					item->setParameter(i, SequenceItemModel::instance().getNumericRange(call.functionName, i).first);
+				}
+			}
 		}
 
 		if (call.functionName == "repeat" && !call.nestedCalls.isEmpty()) {
 			for (const FunctionCall& nestedCall : call.nestedCalls) {
-				if (nestedCall.functionName != "Sequence" && nestedCall.functionName != "start") {
+				if (nestedCall.functionName.isEmpty()) {
+					// the comments at the end of the repeat
+					item->setEndComments(nestedCall.comments);
+				} else if (nestedCall.functionName != "Sequence" && nestedCall.functionName != "start") {
 					IndigoSequenceItem* nestedItem = new IndigoSequenceItem(nestedCall.functionName, item);
 
 					nestedItem->setOmitted(nestedCall.omitted);
+					nestedItem->setComments(nestedCall.comments);
 
 					if (widgetTypes.contains(nestedCall.functionName)) {
 						const auto& nestedWidgetInfo = widgetTypes[nestedCall.functionName];
@@ -608,6 +670,11 @@ void IndigoSequence::viewFromFunctionCalls(const QVector<FunctionCall>& calls) {
 								nestedItem->setParameter(i, cleanedParam);
 							}
 						}
+						for (int i = nestedCall.parameters.size(); i < nestedWidgetInfo.parameters.size(); ++i) {
+							if (nestedWidgetInfo.parameters[i].optional) {
+								nestedItem->setParameter(i, SequenceItemModel::instance().getNumericRange(nestedCall.functionName, i).first);
+							}
+						}
 					}
 					item->addItem(nestedItem);
 				}
@@ -616,98 +683,75 @@ void IndigoSequence::viewFromFunctionCalls(const QVector<FunctionCall>& calls) {
 
 		addItem(item);
 	}
+	notifyChanged();
 }
 
-const QVector<FunctionCall> IndigoSequence::functionCallsFromView(const QString& objectName) const {
+static FunctionCall callFromItem(const IndigoSequenceItem* item, const QString& objectName) {
+	FunctionCall call;
+	call.objectName = objectName;
+	call.functionName = item->getType();
+	call.omitted = item->isOmitted();
+	call.parameters = item->scriptParameters();
+	call.comments = item->comments();
+
+	if (item->getType() == SC_REPEAT) {
+		QVBoxLayout* repeatLayout = const_cast<IndigoSequenceItem*>(item)->getRepeatLayout();
+		for (int j = 0; j < repeatLayout->count(); ++j) {
+			IndigoSequenceItem* nestedItem = qobject_cast<IndigoSequenceItem*>(repeatLayout->itemAt(j)->widget());
+			if (nestedItem) {
+				call.nestedCalls.append(callFromItem(nestedItem, objectName));
+			}
+		}
+		if (!item->endComments().isEmpty()) {
+			FunctionCall end;
+			end.omitted = false;
+			end.comments = item->endComments();
+			call.nestedCalls.append(end);
+		}
+	}
+	return call;
+}
+
+const QVector<FunctionCall> IndigoSequence::functionCallsFromView(const QString& name) const {
+	QString objectName = name.isEmpty() ? m_sequence_variable : name;
 	QVector<FunctionCall> calls;
 	FunctionCall constructorCall;
 	constructorCall.objectName = objectName;
 	constructorCall.functionName = "Sequence";
 	constructorCall.omitted = false; // Sequence constructor is never omitted
 
-	QString seqName = sequenceNameEdit->text().trimmed();
-	if (!seqName.isEmpty()) {
-		QString escapedSeqName = seqName.replace("\"", "\\\"");
-		escapedSeqName.replace("'", "\\'");
-		constructorCall.parameters.append("\"" + escapedSeqName + "\"");
+	if (m_taskMode) {
+		constructorCall.parameters.append(TASK_SEQUENCE_NAME);
+	} else {
+		QString seqName = sequenceNameEdit->text().trimmed();
+		if (!seqName.isEmpty()) {
+			QString escapedSeqName = seqName.replace("\"", "\\\"");
+			escapedSeqName.replace("'", "\\'");
+			constructorCall.parameters.append("\"" + escapedSeqName + "\"");
+		}
 	}
+	constructorCall.comments = m_constructor_comments;
 	calls.append(constructorCall);
 
 	for (int i = 0; i < containerLayout->count(); ++i) {
-		QWidget* widget = containerLayout->itemAt(i)->widget();
-		IndigoSequenceItem* item = qobject_cast<IndigoSequenceItem*>(widget);
-		if (!item) continue;
-
-		FunctionCall call;
-		call.objectName = objectName;
-		call.functionName = item->getType();
-		call.omitted = item->isOmitted();
-
-		const auto& widgetTypes = SequenceItemModel::instance().getWidgetTypes();
-		if (widgetTypes.contains(item->getType())) {
-			const auto& widgetInfo = widgetTypes[item->getType()];
-			for (auto paramIt = widgetInfo.parameters.constBegin(); paramIt != widgetInfo.parameters.constEnd(); ++paramIt) {
-				QVariant value = item->getParameter(paramIt.key());
-				if (value.type() == QVariant::Bool) {
-					call.parameters.append(value.toBool() ? "true" : "false");
-				} else if (
-					paramIt.value().paramWidget == LineEdit ||
-					paramIt.value().paramWidget == ComboBox ||
-					paramIt.value().paramWidget == DateTimeEdit
-				)
-				{
-					QString escapedValue = value.toString().replace("\"", "\\\"");
-					escapedValue.replace("'", "\\'");
-					call.parameters.append(QString("\"%1\"").arg(escapedValue));
-				} else {
-					call.parameters.append(value.toString());
-				}
-			}
+		IndigoSequenceItem* item = qobject_cast<IndigoSequenceItem*>(containerLayout->itemAt(i)->widget());
+		if (item) {
+			calls.append(callFromItem(item, objectName));
 		}
-
-		if (item->getType() == "repeat") {
-			QVBoxLayout* repeatLayout = item->getRepeatLayout();
-			for (int j = 0; j < repeatLayout->count(); ++j) {
-				QWidget* nestedWidget = repeatLayout->itemAt(j)->widget();
-				IndigoSequenceItem* nestedItem = qobject_cast<IndigoSequenceItem*>(nestedWidget);
-				if (!nestedItem) continue;
-
-				FunctionCall nestedCall;
-				nestedCall.objectName = objectName;
-				nestedCall.functionName = nestedItem->getType();
-				nestedCall.omitted = nestedItem->isOmitted();
-
-				if (widgetTypes.contains(nestedItem->getType())) {
-					const auto& nestedWidgetInfo = widgetTypes[nestedItem->getType()];
-					for (auto paramIt = nestedWidgetInfo.parameters.constBegin(); paramIt != nestedWidgetInfo.parameters.constEnd(); ++paramIt) {
-						QVariant value = nestedItem->getParameter(paramIt.key());
-						if (value.type() == QVariant::Bool) {
-							nestedCall.parameters.append(value.toBool() ? "true" : "false");
-						} else if (
-							paramIt.value().paramWidget == LineEdit ||
-							paramIt.value().paramWidget == ComboBox ||
-							paramIt.value().paramWidget == DateTimeEdit
-						)
-						{
-							QString escapedValue = value.toString().replace("\"", "\\\"");
-							escapedValue.replace("'", "\\'");
-							nestedCall.parameters.append(QString("\"%1\"").arg(escapedValue));
-						} else {
-							nestedCall.parameters.append(value.toString());
-						}
-					}
-				}
-				call.nestedCalls.append(nestedCall);
-			}
-		}
-		calls.append(call);
 	}
 
 	FunctionCall startCall;
 	startCall.objectName = objectName;
 	startCall.functionName = "start";
 	startCall.omitted = false;
+	startCall.comments = m_start_comments;
 	calls.append(startCall);
+	if (!m_end_comments.isEmpty()) {
+		FunctionCall end;
+		end.omitted = false;
+		end.comments = m_end_comments;
+		calls.append(end);
+	}
 
 	return calls;
 }
@@ -730,6 +774,55 @@ void IndigoSequence::loadScriptToView(const QString& script) {
 		errorMessage += validationErrors.join("\n");
 		QMessageBox::critical(this, tr("Validation Error"), errorMessage);
 	}
+}
+
+bool IndigoSequence::loadScriptExact(const QString& script, QString *error) {
+	IndigoSequenceParser parser;
+	QStringList validationErrors;
+	connect(&parser, &IndigoSequenceParser::validationError, [&validationErrors](const QString& message) {
+		validationErrors.append(message);
+	});
+
+	QVector<FunctionCall> calls = parser.parse(script);
+	QString problem;
+	if (!parser.unparsedCode().isEmpty()) {
+		QString code = parser.unparsedCode().first().simplified();
+		if (code.length() > 60) {
+			code = code.left(57) + "...";
+		}
+		problem = QString("not a sequence step: %1").arg(code);
+	} else if (!parser.validateCalls(calls)) {
+		problem = validationErrors.join("; ");
+	} else {
+		viewFromFunctionCalls(calls);
+		problem = IndigoSequenceParser::compareCalls(calls, parser.parse(makeScriptFromView()));
+	}
+	if (!problem.isEmpty()) {
+		clear();
+		if (error) {
+			*error = problem;
+		}
+		return false;
+	}
+	return true;
+}
+
+void IndigoSequence::setTaskMode(bool taskMode) {
+	m_taskMode = taskMode;
+	sequenceNameEdit->setVisible(!taskMode);
+	m_download_sequence_button->setVisible(!taskMode);
+	m_load_sequence_button->setVisible(!taskMode);
+	m_save_sequence_button->setVisible(!taskMode);
+	// a task is edited on a page of the task editor: its tab pane is the frame of the list
+	// and the hidden toolbar takes no space
+	int margin = style()->pixelMetric(QStyle::PM_LayoutLeftMargin);
+	layout->setContentsMargins(taskMode ? QMargins() : QMargins(margin, margin, margin, margin));
+	layout->setSpacing(taskMode ? 0 : -1);
+	scrollArea->setFrameShape(taskMode ? QFrame::NoFrame : QFrame::StyledPanel);
+}
+
+void IndigoSequence::clear() {
+	viewFromFunctionCalls(QVector<FunctionCall>());
 }
 
 QString IndigoSequence::makeScriptFromView() const {
@@ -795,7 +888,45 @@ void IndigoSequence::saveSequence() {
 
 void IndigoSequence::resizeEvent(QResizeEvent *event) {
 	QWidget::resizeEvent(event);
-	overlayPrompt->setGeometry(scrollArea->geometry());
+	placeOverlay();
+}
+
+/* the prompt of an empty sequence covers the steps, not the header card */
+void IndigoSequence::placeOverlay() {
+	QRect area = scrollArea->geometry();
+	if (headerHolder->isVisibleTo(this)) {
+		// the gap between the card and the prompt is the one between the steps
+		int bottom = headerHolder->mapTo(this, QPoint(0, headerHolder->height())).y() + containerLayout->spacing();
+		area.setTop(qMax(area.top(), bottom));
+	}
+	overlayPrompt->setGeometry(area);
+}
+
+bool IndigoSequence::eventFilter(QObject *object, QEvent *event) {
+	if (object == headerHolder && (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+		placeOverlay();
+	}
+	return QWidget::eventFilter(object, event);
+}
+
+void IndigoSequence::setHeaderCard(const QString& title, const QList<QPair<QString, QString>>& details, const QString& toolTip) {
+	// one detail per line: the labels bold in a column, the values aligned after them
+	QString rows;
+	for (const auto& detail : details) {
+		if (detail.second.isEmpty()) continue;
+		rows += QString("<tr><td style=\"padding-right: 14px; color: #a8a8a8; font-weight: bold;\">%1</td><td>%2</td></tr>").arg(detail.first.toHtmlEscaped(), detail.second.toHtmlEscaped());
+	}
+	headerTitle->setText(title);
+	headerDetails->setText(rows.isEmpty() ? QString() : "<table cellspacing=\"0\" cellpadding=\"1\">" + rows + "</table>");
+	headerDetails->setVisible(!rows.isEmpty());
+	headerHolder->setToolTip(toolTip);
+	headerHolder->setVisible(true);
+	placeOverlay();
+}
+
+void IndigoSequence::hideHeaderCard() {
+	headerHolder->setVisible(false);
+	placeOverlay();
 }
 
 void IndigoSequence::paintEvent(QPaintEvent *event) {
@@ -887,6 +1018,19 @@ int IndigoSequence::getItemIndexByExecutedStep(int executedIndex) const {
 		}
 	}
 	return -1;
+}
+
+/* once for the changes of an event, sent from the event loop; a step deleted with its button
+   is taken out of its layout at once, the steps do not have it when the signal is sent */
+void IndigoSequence::notifyChanged() {
+	if (m_change_pending) {
+		return;
+	}
+	m_change_pending = true;
+	QTimer::singleShot(0, this, [this]() {
+		m_change_pending = false;
+		emit changed();
+	});
 }
 
 void IndigoSequence::setIdle() {

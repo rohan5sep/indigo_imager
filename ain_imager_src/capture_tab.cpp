@@ -18,6 +18,7 @@
 
 #include "imagerwindow.h"
 #include "propertycache.h"
+#include "downloadname.h"
 #include <libgen.h>
 #include <conf.h>
 #include <utils.h>
@@ -77,6 +78,7 @@ void ImagerWindow::create_imager_tab(QFrame *capture_frame) {
 	label = new QLabel("Exposure (s):");
 	capture_frame_layout->addWidget(label, row, 0);
 	m_exposure_time = new QDoubleSpinBox();
+	m_exposure_time->setObjectName("CaptureExposure");
 	m_exposure_time->setDecimals(3);
 	m_exposure_time->setMaximum(10000);
 	m_exposure_time->setMinimum(0);
@@ -99,6 +101,7 @@ void ImagerWindow::create_imager_tab(QFrame *capture_frame) {
 	label = new QLabel("No frames:");
 	capture_frame_layout->addWidget(label, row, 0);
 	m_frame_count = new QSpinBox();
+	m_frame_count->setObjectName("CaptureCount");
 	m_frame_count->setMaximum(100000);
 	m_frame_count->setMinimum(-1);
 	m_frame_count->setSpecialValueText("∞");
@@ -116,6 +119,7 @@ void ImagerWindow::create_imager_tab(QFrame *capture_frame) {
 	label = new QLabel("Object:");
 	capture_frame_layout->addWidget(label, row, 0);
 	m_object_name = new QLineEdit();
+	m_object_name->setObjectName("CaptureObject");
 	m_object_name->setPlaceholderText("Image file prefix e.g. M16, M33 ...");
 	m_object_name->setToolTip("Object name or any text that will be used as a file name prefix.\nIf empty images will not be saved.\nSpecial characters like / \\ $ will be replaced with _");
 	capture_frame_layout->addWidget(m_object_name, row, 1, 1, 5);
@@ -141,16 +145,19 @@ void ImagerWindow::create_imager_tab(QFrame *capture_frame) {
 	m_preview_button->setStyleSheet("min-width: 30px");
 	m_preview_button->setIcon(QIcon(":resource/play.png"));
 	toolbox->addWidget(m_preview_button);
+	m_preview_button->setObjectName("CapturePreview");
 	connect(m_preview_button, &QPushButton::clicked, this, &ImagerWindow::on_preview_start_stop);
 
 	m_exposure_button = new QPushButton("Expose");
 	m_exposure_button->setStyleSheet("min-width: 30px");
 	m_exposure_button->setIcon(QIcon(":resource/record.png"));
 	toolbox->addWidget(m_exposure_button);
+	m_exposure_button->setObjectName("CaptureExpose");
 	connect(m_exposure_button, &QPushButton::clicked, this, &ImagerWindow::on_exposure_start_stop);
 
 	m_pause_button = new QPushButton("Pause");
 	toolbox->addWidget(m_pause_button);
+	m_pause_button->setObjectName("CapturePause");
 	m_pause_button->setStyleSheet("min-width: 30px");
 	m_pause_button->setIcon(QIcon(":resource/pause.png"));
 	connect(m_pause_button, &QPushButton::clicked, this, &ImagerWindow::on_pause);
@@ -159,6 +166,7 @@ void ImagerWindow::create_imager_tab(QFrame *capture_frame) {
 	m_abort_exposure_button->setStyleSheet("min-width: 30px");
 	m_abort_exposure_button->setIcon(QIcon(":resource/stop.png"));
 	toolbox->addWidget(m_abort_exposure_button);
+	m_abort_exposure_button->setObjectName("CaptureAbort");
 	connect(m_abort_exposure_button, &QPushButton::clicked, this, &ImagerWindow::on_abort);
 
 	row++;
@@ -960,9 +968,18 @@ void ImagerWindow::sync_remote_files() {
 	get_selected_imager_agent(selected_agent);
 
 	indigo_property *p = properties.get(selected_agent, AGENT_IMAGER_DOWNLOAD_FILES_PROPERTY_NAME);
+	int unsafe_count = 0;
+	QString unsafe_name;
 	if (p) {
 		for (int i = 0; i < p->count; i++) {
-			if (sutil.needs_sync(p->items[i].name)) {
+			QString subdir, base;
+			if (!split_download_name(p->items[i].name, subdir, base)) {
+				// told once per download, a file that stays on the server is found again by every download
+				if (unsafe_count++ == 0) {
+					unsafe_name = p->items[i].name;
+				}
+				indigo_debug("Unsafe:      %s", p->items[i].name);
+			} else if (sutil.needs_sync(p->items[i].name)) {
 				m_files_to_download.append(p->items[i].name);
 				indigo_debug("Remote file: %s", p->items[i].name);
 			} else {
@@ -970,6 +987,10 @@ void ImagerWindow::sync_remote_files() {
 			}
 
 		}
+	}
+	if (unsafe_count > 0) {
+		snprintf(message, sizeof(message), "Not downloaded: %d files with unsafe names, like '%s'", unsafe_count, unsafe_name.toUtf8().constData());
+		window_log(message, INDIGO_BUSY_STATE);
 	}
 
 	if (!m_files_to_download.empty()) {
@@ -1006,7 +1027,8 @@ void ImagerWindow::remove_synced_remote_files() {
 	indigo_property *p = properties.get(selected_agent, AGENT_IMAGER_DOWNLOAD_FILES_PROPERTY_NAME);
 	if (p) {
 		for (int i = 0; i < p->count; i++) {
-			if (!sutil.needs_sync(p->items[i].name) && sutil.syncable(p->items[i].name)) {
+			QString subdir, base;
+			if (!sutil.needs_sync(p->items[i].name) && sutil.syncable(p->items[i].name) && split_download_name(p->items[i].name, subdir, base)) {
 				m_files_to_remove.append(p->items[i].name);
 				indigo_debug("To remove: %s", p->items[i].name);
 			} else {

@@ -92,10 +92,10 @@ template <typename T> static inline void debayer(T *raw, int index, int row, int
 			} else if (column == width - 1) {
 				if (row == 0) {
 					green = (raw[index - 1] + raw[index + width]) / 2.0;
-					blue = (raw[index + width - 1] + raw[index + width + 1]) / 2.0;
+					blue = raw[index + width - 1];
 				} else if (row == height - 1) {
 					green = (raw[index - 1] + raw[index - width]) / 2.0;
-					blue = (raw[index - width - 1] + raw[index - width + 1]) / 2.0;
+					blue = raw[index - width - 1];
 				} else {
 					green = (raw[index - 1] + raw[index + width] + raw[index - width]) / 3.0;
 					blue = (raw[index - width - 1] + raw[index + width - 1]) / 2.0;
@@ -232,7 +232,7 @@ template <typename T> void parallel_debayer(T *input_buffer, int width, int heig
 	}
 }
 
-static unsigned int bayer_to_pix_format(const char *image_bayer_pat, const char bitpix, uint32_t prefered_bayer_pat) {
+static unsigned int bayer_to_pix_format(const char *image_bayer_pat, int bitpix, uint32_t prefered_bayer_pat) {
 	char bayerpat[5] = {0};
 
 	if (prefered_bayer_pat == BAYER_PAT_AUTO || prefered_bayer_pat == 0) {
@@ -364,7 +364,7 @@ preview_image* create_jpeg_preview(unsigned char *jpg_buffer, unsigned long jpg_
 
 	preview_image* img;
 	if (color_space == JCS_GRAYSCALE) {
-		img = new preview_image(width, height, QImage::Format_Indexed8);
+		img = new preview_image(width, height, QImage::Format_Grayscale8);
 	} else if (color_space == JCS_RGB) {
 		img = new preview_image(width, height, QImage::Format_RGB888);
 	} else {

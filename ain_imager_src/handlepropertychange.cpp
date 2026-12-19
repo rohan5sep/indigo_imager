@@ -24,6 +24,7 @@
 #include "widget_state.h"
 #include <balancebar.h>
 #include <QStringList>
+#include <QRegularExpression>
 #include <SequenceItemModel.h>
 
 static void get_flip_string(bool flip_enambled, double flip_time, char *message) {
@@ -202,12 +203,14 @@ void update_ccd_image_file(ImagerWindow *w, indigo_property *property) {
 		if (client_match_item(&property->items[i], CCD_IMAGE_FILE_ITEM_NAME)) {
 			w->m_last_remote_image_file = QString(property->items[i].text.value);
 			char message[PATH_LEN+100];
-			char *indicator;
-			if (conf.preview_mode > GUIDER_COARSE_PREVIEW) {
-				indicator = PREVIEW_REMOTE_INDICATOR;
-			} else {
-				indicator = SAVE_REMOTE_INDICATOR;
-			}
+			// the dot of both places when Ain saves the frame too, as save_blob_item() does: the frame of
+			// an exposure batch, also of a sequence or a scheduler task, downloaded whole, with an object name
+			QString object_name = w->m_remote_object_name.trimmed();
+			bool saved_locally =
+				conf.preview_mode < ALL_FINE_PREVIEWS &&
+				IndigoClient::instance().is_exposing(property->device) &&
+				(conf.save_noname_images || (!object_name.isEmpty() && object_name != DEFAULT_OBJECT_NAME));
+			const char *indicator = saved_locally ? SAVE_REMOTE_INDICATOR : PREVIEW_REMOTE_INDICATOR;
 			snprintf(message, sizeof(message), "%s Image saved remotely as: '%s'", indicator, w->m_last_remote_image_file.toUtf8().constData());
 			w->window_log(message);
 			break;
@@ -788,11 +791,11 @@ void update_solver_agent_wcs(ImagerWindow *w, indigo_property *property) {
 		auto im = (preview_image &)w->m_guider_viewer->pixmapItem()->image();
 		im.set_wcs_data(ra * 15, dec, telescope_ra * 15, telescope_dec, angle, parity, scale);
 		w->m_guider_viewer->setImage(im);
-	} else if (w->m_visible_viewer != w->m_sequence_editor2) {
-		auto im = (preview_image &)((ImageViewer*)w->m_visible_viewer)->pixmapItem()->image();
+	} else if (ImageViewer *viewer = qobject_cast<ImageViewer*>(w->m_visible_viewer)) {
+		auto im = (preview_image &)viewer->pixmapItem()->image();
 		// if solved from file set telescope ra and dec to solved
 		im.set_wcs_data(ra * 15, dec, ra * 15, dec, angle, parity, scale);
-		((ImageViewer*)w->m_visible_viewer)->setImage(im);
+		viewer->setImage(im);
 	}
 
 	w->set_widget_state(w->m_mount_solve_and_center_button, property->state);
@@ -1129,7 +1132,7 @@ void update_focuser_temperature(ImagerWindow *w, indigo_property *property) {
 		if (client_match_item(&property->items[i], FOCUSER_TEMPERATURE_ITEM_NAME)) {
 			indigo_debug("change %s = %f", property->items[i].name, property->items[i].number.value);
 			char temperature[INDIGO_VALUE_SIZE];
-			snprintf(temperature, INDIGO_VALUE_SIZE, "%.1f%", property->items[i].number.value);
+			snprintf(temperature, INDIGO_VALUE_SIZE, "%.1f", property->items[i].number.value);
 			w->set_text(w->m_focuser_temperature, temperature);
 			w->set_widget_state(w->m_focuser_temperature, property->state);
 		}
@@ -2298,6 +2301,17 @@ void update_ccd_frame_property(ImagerWindow *w, indigo_property *property, bool 
 }
 
 
+/* the process of the agent is paused, or pauses when its exposure ends */
+static bool agent_paused(indigo_property *pause_p) {
+	for (int i = 0; pause_p && i < pause_p->count; i++) {
+		if (client_match_item(&pause_p->items[i], AGENT_PAUSE_PROCESS_WAIT_ITEM_NAME) ||
+		    client_match_item(&pause_p->items[i], AGENT_PAUSE_PROCESS_ITEM_NAME)) {
+			if (pause_p->items[i].sw.value) return true;
+		}
+	}
+	return false;
+}
+
 static void update_agent_imager_pause_process_property(ImagerWindow *w, indigo_property *property, QPushButton* pause_button) {
 	indigo_debug("Set %s.%s -> state %d", property->device, property->name, property->state);
 	for (int i = 0; i < property->count; i++) {
@@ -2348,33 +2362,20 @@ void update_agent_imager_stats_property(ImagerWindow *w, indigo_property *proper
 	}
 
 	if (start_p && start_p->state == INDIGO_BUSY_STATE ) {
-		bool sequence_item = false;
+		bool paused = false;
 		for (int i = 0; i < start_p->count; i++) {
 			if (!strcmp(start_p->items[i].name, AGENT_IMAGER_START_EXPOSURE_ITEM_NAME)) {
-				bool pause_sw = false;
-				bool pause_wait_sw = false;
-				indigo_property *pause_p = properties.get(property->device, AGENT_PAUSE_PROCESS_PROPERTY_NAME);
-				if (pause_p) {
-					for (int i = 0; i < pause_p->count; i++) {
-						if (client_match_item(&stats_p->items[i], AGENT_PAUSE_PROCESS_WAIT_ITEM_NAME)) {
-							pause_wait_sw = sequence_item || start_p->items[i].sw.value;
-						} else if (client_match_item(&stats_p->items[i], AGENT_PAUSE_PROCESS_ITEM_NAME)) {
-							pause_sw = sequence_item || start_p->items[i].sw.value;
-						}
-					}
-					bool paused = false;
-					if (pause_wait_sw || pause_sw) paused = true;
-					exposure_running = (sequence_item || start_p->items[i].sw.value) && !paused;
-				} else {
-					exposure_running = false;
-				}
+				/* a paused batch still runs for the buttons, its Stop button aborts it, but the frames taken
+				   during the pause, like those of a solver, are not frames of the batch */
+				paused = agent_paused(properties.get(property->device, AGENT_PAUSE_PROCESS_PROPERTY_NAME));
+				exposure_running = start_p->items[i].sw.value;
 			} else if (!strcmp(start_p->items[i].name, AGENT_IMAGER_START_FOCUSING_ITEM_NAME)) {
 				focusing_running = start_p->items[i].sw.value;
 			} else if (!strcmp(start_p->items[i].name, AGENT_IMAGER_START_PREVIEW_ITEM_NAME)) {
 				preview_running = start_p->items[i].sw.value;
 			}
 		}
-		w->m_batch_running = exposure_running;
+		w->m_batch_running = exposure_running && !paused;
 	} else {
 		w->m_batch_running = false;
 	}
@@ -2685,7 +2686,70 @@ void update_ccd_exposure(ImagerWindow *w, indigo_property *property) {
 	w->set_widget_state(w->m_preview_button, property->state);
 }
 
+// the name of the sequence in the AinSequence script of the agent, a null string when there is none
+static QString ain_sequence_name(const char *agent) {
+	char script_name[INDIGO_NAME_SIZE] = {0};
+	for (int i = 0; i < 32; i++) {
+		snprintf(script_name, sizeof(script_name), AGENT_SCRIPTING_SCRIPT_PROPERTY_NAME, i);
+		indigo_property *p = properties.get((char *)agent, script_name);
+		if (!p || strcmp(p->label, AIN_SEQUENCE_NAME)) continue;
+		for (int j = 0; j < p->count; j++) {
+			if (!client_match_item(&p->items[j], AGENT_SCRIPTING_SCRIPT_ITEM_NAME)) continue;
+			static const QRegularExpression constructor(R"re(new\s+Sequence\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')?\s*\))re");
+			QRegularExpressionMatch match = constructor.match(QString(indigo_get_text_item_value(&p->items[j])));
+			if (!match.hasMatch()) return QString();
+			QString name = match.captured(1).isNull() ? match.captured(2) : match.captured(1);
+			name.replace(QRegularExpression(R"(\\(.))"), "\\1");
+			return name.isNull() ? QString("") : name;
+		}
+	}
+	return QString();
+}
+
+// whether the sequence of the Scripting Agent is the one of the Sequence tab and not one
+// run by another client, like a task of the Scheduler Agent
+static bool is_ain_sequence(const char *agent) {
+	indigo_property *name_p = properties.get((char *)agent, "SEQUENCE_NAME");
+	if (!name_p || name_p->count < 1) {
+		// a Sequencer.js without the name: every sequence is shown, as before
+		return true;
+	}
+	QString ain_name = ain_sequence_name(agent);
+	return !ain_name.isNull() && ain_name == QString(indigo_get_text_item_value(&name_p->items[0]));
+}
+
 void update_scripting_sequence_state(ImagerWindow *w, indigo_property *property) {
+	if (!strcmp(property->name, "SEQUENCE_NAME")) {
+		// Sequencer.js sends the state of a new run before its name: show the run once it is known
+		indigo_property *state_p = properties.get(property->device, "SEQUENCE_STATE");
+		if (!state_p) return;
+		if (is_ain_sequence(property->device)) {
+			update_scripting_sequence_state(w, state_p);
+			indigo_property *step_state_p = properties.get(property->device, "SEQUENCE_STEP_STATE");
+			if (step_state_p) update_scripting_sequence_state(w, step_state_p);
+		} else {
+			// another sequence runs or ran last: its start may have been taken for the sequence of the tab
+			emit w->m_sequence_editor2->enable(true);
+			emit w->m_sequence_editor2->setSequenceIdle();
+			w->set_widget_state(w->m_seq_start_button, INDIGO_OK_STATE);
+			w->m_seq_start_button->setIcon(QIcon(":resource/record.png"));
+			w->set_text(w->m_imager_status_label, "<img src=\":resource/led-grey.png\"> Idle");
+			w->m_seq_exposure_progress->setRange(0, 1);
+			w->m_seq_exposure_progress->setValue(0);
+			w->m_seq_exposure_progress->setFormat("Exposure: Idle");
+			w->m_seq_batch_progress->setRange(0, 1);
+			w->m_seq_batch_progress->setValue(0);
+			w->m_seq_batch_progress->setFormat("Process: Idle");
+			w->m_seq_sequence_progress->setRange(0, 100);
+			w->m_seq_sequence_progress->setValue(0);
+			w->m_seq_sequence_progress->setFormat("Sequence: Idle");
+			w->on_recalculate_exposure();
+		}
+		return;
+	}
+	if (!is_ain_sequence(property->device)) {
+		return;
+	}
 
 	if (!strcmp(property->name, "SEQUENCE_STATE")) {
 		int sequence_step = -1;
@@ -3649,9 +3713,12 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 			bool mount_not_loaded = true;
 			bool config_not_loaded = true;
 			bool scripting_not_loaded = true;
+			bool scheduler_not_loaded = conf.scheduler_enabled;	// only while the scheduler is enabled in Settings
 
 			indigo_property *p = properties.get(property->device, "DRIVERS");
 			if (p) {
+				// as the other agents, by name: a server started with drivers on its command line does not list it
+				scheduler_not_loaded = conf.scheduler_enabled && !indigo_get_switch(p, "indigo_agent_scheduler");
 				imager_not_loaded = !indigo_get_switch(p, "indigo_agent_imager");
 				guider_not_loaded = !indigo_get_switch(p, "indigo_agent_guider");
 				mount_not_loaded = !indigo_get_switch(p, "indigo_agent_mount");
@@ -3688,6 +3755,11 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 				if (scripting_not_loaded) {
 					static const char *items[] = { "DRIVER" };
 					static const char *values[] = { "indigo_agent_scripting" };
+					indigo_change_text_property(NULL, device_name, "LOAD", 1, items, values);
+				}
+				if (scheduler_not_loaded) {
+					static const char *items[] = { "DRIVER" };
+					static const char *values[] = { "indigo_agent_scheduler" };
 					indigo_change_text_property(NULL, device_name, "LOAD", 1, items, values);
 				}
 				pthread_mutex_unlock(&l_mutex);
@@ -3906,6 +3978,8 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 	}
 	if (client_match_device_property(property, selected_agent, AGENT_PAUSE_PROCESS_PROPERTY_NAME)) {
 		update_agent_imager_pause_process_property(this, property, m_pause_button);
+		// a resumed batch runs again with its next exposure, the statistics tell it
+		if (agent_paused(property)) m_batch_running = false;
 	}
 	if (client_match_device_property(property, selected_agent, AGENT_ABORT_PROCESS_PROPERTY_NAME)) {
 		set_widget_state(m_abort_exposure_button, property->state);
@@ -3954,7 +4028,7 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 
 	// Scripting Agent
 	if (client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STATE")) {
-		if (property->state == INDIGO_BUSY_STATE) {
+		if (property->state == INDIGO_BUSY_STATE && is_ain_sequence(property->device)) {
 			// On reconnect: if the editor is empty, or if the local script matches the server's
 			// script, load the sequence from the server so running state is shown correctly.
 			// If the editor has different (locally edited) content, leave it untouched.
@@ -3987,7 +4061,8 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 		update_scripting_sequence_state(this, property);
 	}
 	if (client_match_device_property(property, selected_scripting_agent, "LOOP_0") ||
-	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STEP_STATE")) {
+	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STEP_STATE") ||
+	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_NAME")) {
 		update_scripting_sequence_state(this, property);
 	}
 	if (client_match_device_property(property, selected_scripting_agent, "FLIPPER_STATE")) {
@@ -4302,6 +4377,9 @@ void ImagerWindow::property_define(indigo_property* property, char *message) {
 }
 
 void ImagerWindow::on_property_define(indigo_property* property, char *message) {
+	if (m_scheduler->wantsProperty(property->device, property->name)) {
+		scheduler_property_define(property);
+	}
 	property_define(property, message);
 	properties.create(property);
 
@@ -4341,6 +4419,9 @@ void ImagerWindow::on_property_define(indigo_property* property, char *message) 
 
 void ImagerWindow::on_property_change(indigo_property* property, char *message) {
 	Q_UNUSED(message);
+	if (m_scheduler->wantsProperty(property->device, property->name)) {
+		scheduler_property_change(property);
+	}
 	if (!strncmp(property->device, "Server", 6) && !strcmp(property->name, "DRIVERS")) {
 		update_solver_switch(property);
 	}
@@ -4485,6 +4566,8 @@ void ImagerWindow::on_property_change(indigo_property* property, char *message) 
 	}
 	if (client_match_device_property(property, selected_agent, AGENT_PAUSE_PROCESS_PROPERTY_NAME)) {
 		update_agent_imager_pause_process_property(this, property, m_pause_button);
+		// a resumed batch runs again with its next exposure, the statistics tell it
+		if (agent_paused(property)) m_batch_running = false;
 	}
 	if (client_match_device_property(property, selected_agent, CCD_COOLER_PROPERTY_NAME)) {
 		update_cooler_onoff(this, property);
@@ -4517,7 +4600,8 @@ void ImagerWindow::on_property_change(indigo_property* property, char *message) 
 	// Scripting Agent
 	if (client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STATE") ||
 	    client_match_device_property(property, selected_scripting_agent, "LOOP_0") ||
-	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STEP_STATE")) {
+	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_STEP_STATE") ||
+	    client_match_device_property(property, selected_scripting_agent, "SEQUENCE_NAME")) {
 		update_scripting_sequence_state(this, property);
 	}
 	if (client_match_device_property(property, selected_scripting_agent, AGENT_SCRIPTING_ON_LOAD_SCRIPT_PROPERTY_NAME)) {
@@ -5689,6 +5773,9 @@ void ImagerWindow::property_delete(indigo_property* property, char *message) {
 }
 
 void ImagerWindow::on_property_delete(indigo_property* property, char *message) {
+	if (m_scheduler->wantsProperty(property->device, property->name)) {
+		scheduler_property_delete(property);
+	}
 
 	if (
 		(strncmp(property->device, "Imager Agent", 12)) &&

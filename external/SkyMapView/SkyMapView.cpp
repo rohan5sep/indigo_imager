@@ -2291,6 +2291,19 @@ void SkyMapView::contextMenuEvent(QContextMenuEvent *event) {
 	QAction *goto_action = menu.addAction(below_horizon ? QString("Goto %1 (below the horizon)").arg(short_name) : QString("Goto %1").arg(short_name));
 	goto_action->setIcon(QIcon(":resource/play.png"));
 	goto_action->setEnabled(!below_horizon);
+	/* the middle of the image of the last plate solve, wherever the click */
+	QAction *image_goto_action = nullptr;
+	if (hasSolvedImage() && !(m_hidden_layers & LayerSolvedImage)) {
+		bool image_below_horizon = false;
+		if (m_has_location) {
+			double alt, az;
+			horizontal(m_solved_ra, m_solved_dec, localSiderealTime(), alt, az);
+			image_below_horizon = alt < 0;
+		}
+		image_goto_action = menu.addAction(image_below_horizon ? QString("Goto the solved image (below the horizon)") : QString("Goto the solved image"));
+		image_goto_action->setIcon(QIcon(":resource/play.png"));
+		image_goto_action->setEnabled(!image_below_horizon);
+	}
 	menu.addSeparator();
 	QAction *frame_action = menu.addAction(object.type == ObjectPosition ? QString("Frame this point") : QString("Frame %1").arg(short_name));
 	frame_action->setEnabled(m_has_frame);
@@ -2306,6 +2319,14 @@ void SkyMapView::contextMenuEvent(QContextMenuEvent *event) {
 	QAction *chosen = menu.exec(event->globalPos());
 	if (chosen == goto_action) {
 		emit gotoRequested(object.name, object.ra, object.dec);
+	} else if (chosen != nullptr && chosen == image_goto_action) {
+		SkyObject image;
+		image.type = ObjectPosition;
+		image.ra = m_solved_ra;
+		image.dec = m_solved_dec;
+		image.name = "the solved image";
+		select(image);
+		emit gotoRequested(image.name, image.ra, image.dec);
 	} else if (chosen == frame_action) {
 		zoomToFrame(object.ra, object.dec);
 	} else if (chosen == center_action) {

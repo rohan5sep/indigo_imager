@@ -33,8 +33,9 @@ that upstream's repository is unsigned.
 
 | | |
 |---|---|
-| Package | `ain-imager-indigo3` (built against INDIGO 3, `Depends: indigo3`) |
-| Version | `3.2-0+skymap1`, which sorts above upstream's `3.2-0` |
+| Package | `ain-imager-indigo3` (built against INDIGO 3, `Depends: indigo3 (>= ...)`) |
+| Version | `3.2-0+skymap1`, which sorts above upstream's `3.2-0`; since `4.0-0+skymap5` based on upstream's 4.0-0 |
+| INDIGO | from `4.0-0+skymap5` on, also `indigo3 3.0-12~ain1`, built from INDIGO master (see below) |
 | Built on | Debian 12 bookworm, like upstream's `indigo3` packages |
 | Tested on | Debian 12, Debian 13, Ubuntu 24.04, Ubuntu 26.04 (amd64 and arm64) |
 
@@ -59,6 +60,38 @@ packaging/apt/build_debs.sh -r master -v 3.2-0    # another ref / version
 
 The source comes from the committed ref (`git archive`), so uncommitted
 changes are not packaged.
+
+Each package depends on at least the `indigo3` it was compiled against
+(`indigo3 (>= <version>)`): `libindigo_client.so` has no shlibs file, so
+`dpkg-shlibdeps` cannot add that itself.
+
+## Linux: INDIGO newer than upstream's packages
+
+When the branch needs INDIGO that upstream has not published yet (since
+`4.0-0+skymap5`: the scheduler needs INDIGO master's Scheduler Agent, which
+`indigo3 3.0-11` lacks), build `indigo3` from your INDIGO checkout and
+publish it in this repository next to Ain Imager:
+
+```bash
+packaging/apt/build_indigo_debs.sh               # ./indigo (your ~/indigo), amd64 + arm64 -> dist/indigo-debs/
+INDIGO_APT_SOURCE="deb [trusted=yes] http://host.docker.internal:8765/local-indigo ./" \
+  packaging/apt/build_debs.sh -v 4.0-0+skymap5    # build Ain Imager against it
+packaging/apt/update_repo.sh ~/ain-apt dist/indigo-debs/indigo3_*.deb dist/debs/*skymap5*.deb
+```
+
+`build_indigo_debs.sh` follows INDIGO's own `tools/build_debs.sh` and adds
+a pre-release marker to the version: build 12 becomes `3.0-12~ain1`. That
+sorts above upstream's `3.0-11`, so `apt upgrade` installs it, and below
+upstream's own `3.0-12`, so apt moves to upstream's package once it is
+published. Users' `sources.list` does not change. They do run a development
+INDIGO, the server and drivers included, until then.
+
+To build Ain Imager against it, `build_debs.sh` needs an apt source that
+has the new `indigo3` (and `indigo-astrometry`, which it depends on), given
+as `INDIGO_APT_SOURCE`. For example, put the new `indigo3_*.deb` files and
+upstream's `indigo-astrometry` packages in a directory, index it with
+`dpkg-scanpackages . > Packages`, and serve it with
+`python3 -m http.server 8765 --bind 127.0.0.1` from its parent directory.
 
 ## Linux: one-time repository setup (you run these)
 
@@ -105,8 +138,11 @@ cd ~/ain-apt && git add -A && git commit -m "ain-imager-indigo3 3.2-0+skymap1" &
 `dists/stable/` with `apt-ftparchive` in a container. It removes the old
 signatures, so sign after every update. `sign_repo.sh` writes `InRelease`,
 `Release.gpg` and the public keys `ain-apt.gpg` and `ain-apt.asc`. Old
-versions stay in `pool/` until you delete them; each release adds about
-25 MB, and GitHub Pages sites are limited to 1 GB.
+versions stay in `pool/` until you delete them; each Ain Imager release adds
+about 25 MB, each `indigo3` build about 130 MB (amd64 + arm64), and GitHub
+Pages sites are limited to 1 GB. GitHub also refuses files over 100 MiB,
+which is why `build_indigo_debs.sh` repacks the `indigo3` packages with
+`xz -9e`.
 
 Repository layout:
 
@@ -117,6 +153,7 @@ ain-apt/
   dists/stable/{Release,InRelease,Release.gpg}
   dists/stable/main/binary-{amd64,arm64}/Packages{,.gz}
   pool/main/a/ain-imager-indigo3/ain-imager-indigo3_3.2-0+skymap1_{amd64,arm64}.deb
+  pool/main/i/indigo3/indigo3_3.0-12~ain1_{amd64,arm64}.deb      (when built from source)
 ```
 
 After the first push, check that Pages serves the files:
@@ -132,7 +169,10 @@ curl -fsSI "https://rohan5sep.github.io/ain-apt/pool/main/a/ain-imager-indigo3/a
 ## Install (Linux)
 
 These instructions are for Debian 12+ and Ubuntu 24.04+ on amd64 or arm64.
-`indigo3` comes from upstream's repository; Ain Imager comes from this one.
+Ain Imager comes from this repository. `indigo3` comes from whichever
+repository has the higher version: this one while it carries a build newer
+than upstream's, otherwise upstream's. `indigo-astrometry` always comes from
+upstream's.
 
 ```bash
 sudo apt-get install -y ca-certificates curl
@@ -174,9 +214,11 @@ The test then adds a stand-in for a newer upstream release
 must keep this build. With the pin removed, apt must pick 99.0-0, which
 shows that the pin is what holds this build.
 
-The test installs the newest `indigo3` from upstream. Re-running it against
-your published repository directory after an INDIGO update therefore shows
-whether the existing build still starts with the new INDIGO.
+The test installs the newest `indigo3` of both repositories. Re-running it
+against your published repository directory after an INDIGO update therefore
+shows whether the existing build still starts with the new INDIGO.
+`INDIGO_APT_SOURCE` points the test at another copy of upstream's repository,
+for example a local one when upstream's is slow from inside Docker.
 
 ## macOS: Homebrew tap
 

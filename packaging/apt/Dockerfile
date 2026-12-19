@@ -23,6 +23,13 @@ WORKDIR /build
 COPY ain-imager-${VERSION}.tar.gz .
 RUN tar -zxf ain-imager-${VERSION}.tar.gz && rm ain-imager-${VERSION}.tar.gz
 WORKDIR /build/ain-imager-${VERSION}
+# The package needs at least the INDIGO it is compiled against: libindigo has
+# no shlibs file, so dpkg-shlibdeps cannot add that to Depends itself.
+RUN V="$(dpkg-query -W -f='${Version}' ${FLAVOR})" \
+	&& for f in debian/control debian/control.${FLAVOR}; do \
+		if [ -f "$f" ]; then sed -i -E "/^Depends:/ s/, *${FLAVOR} *\$/, ${FLAVOR} (>= $V)/" "$f"; fi; \
+	done \
+	&& grep -h '^Depends:' debian/control.${FLAVOR} 2>/dev/null || grep -h '^Depends:' debian/control
 RUN qmake \
 	&& DEB_BUILD_PARALLEL=1 DEB_BUILD_OPTIONS="parallel=${JOBS}" scripts/builddeb.sh "${VERSION}" "${FLAVOR}" \
 	&& mkdir /out \
